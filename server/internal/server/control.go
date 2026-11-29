@@ -125,7 +125,7 @@ func (s *Server) control(ctx context.Context, conn net.Conn) {
 
 func (s *Server) controlPair(ctx context.Context, conn net.Conn, in *bufio.Reader, out *json.Encoder, req ControlRequest) {
 	if req.Name == "" || len(req.Name) > 64 {
-		_ = out.Encode(ControlReply{Error: "give the device a name of 1 to 64 characters"})
+		_ = out.Encode(ControlReply{Error: "give the device a shorter name: at most 64 bytes, which is 64 English letters or 21 Korean ones"})
 		return
 	}
 	for _, d := range s.Devices() {
