@@ -71,7 +71,18 @@ func start(t *testing.T) *harness {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go srv.Serve(ctx, ln)
-	t.Cleanup(func() { cancel(); ln.Close(); echo.Close() })
+	t.Cleanup(func() {
+		cancel()
+		ln.Close()
+		echo.Close()
+		// handlers still write to the audit log in the temporary directory: let them end before it is removed
+		done := make(chan struct{})
+		go func() { srv.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	})
 	return &harness{t: t, srv: srv, addr: ln.Addr().String(), dir: dir, echo: echo}
 }
 
