@@ -50,8 +50,9 @@ type Server struct {
 	policy  policy.Policy
 	limiter *limiter
 	// dial opens the connection to the destination the policy allowed. Tests replace it.
-	dial  func(ctx context.Context, dest netip.AddrPort) (net.Conn, error)
-	clock atomic.Pointer[func() time.Time]
+	dial   func(ctx context.Context, dest netip.AddrPort) (net.Conn, error)
+	clock  atomic.Pointer[func() time.Time]
+	active sync.WaitGroup // connections being handled
 
 	preAuth map[net.Conn]preAuthEntry // connections that have not finished the handshake yet
 
@@ -143,6 +144,9 @@ func localNetworks() []netip.Prefix {
 
 func (s *Server) now() time.Time { return (*s.clock.Load())() }
 
+// Wait returns when every connection that was being handled has ended.
+func (s *Server) Wait() { s.active.Wait() }
+
 // Pin is the fingerprint of the relay's key that phones pin at pairing.
 func (s *Server) Pin() string { return s.pin }
 
@@ -223,7 +227,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			return err
 		}
-		go s.handle(ctx, conn, cfg)
+		s.active.Add(1)
+		go func() {
+			defer s.active.Done()
+			s.handle(ctx, conn, cfg)
+		}()
 	}
 }
 
