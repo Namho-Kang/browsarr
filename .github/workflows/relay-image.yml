@@ -1,0 +1,55 @@
+# Builds the relay image for amd64 and arm64, pushes it to ghcr.io, and signs it.
+# Runs when a tag like relay-v0.1.0 is pushed, or by hand.
+name: relay image
+
+on:
+  push:
+    tags: ["relay-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write   # for keyless signing: the signature says "built by this workflow in this repository"
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      # every action is pinned to a commit, not to a tag that can be moved
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: tests (with the race detector) and a short fuzz of the request parser
+        working-directory: relay
+        run: |
+          docker run --rm -v "$PWD":/src -w /src golang:1.25@sha256:699337d620559a59b4a2bb298ad59611e535d2ee755a34cf2d2a98f37578dc80 \
+            sh -c "go vet -mod=vendor ./... && go test -mod=vendor -race -count=1 ./... && go test -mod=vendor -run xxx -fuzz FuzzReadRequest -fuzztime 20s ./internal/proto"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then echo "tag=${GITHUB_REF_NAME#relay-v}" >> "$GITHUB_OUTPUT"; else echo "tag=dev-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"; fi
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/browsarr-relay" >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: relay
+          platforms: linux/amd64,linux/arm64
+          build-args: RUN_TESTS=0
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: |
+            ${{ steps.version.outputs.image }}:${{ steps.version.outputs.tag }}
+            ${{ github.ref_type == 'tag' && format('{0}:latest', steps.version.outputs.image) || '' }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: sign the image by digest
+        run: cosign sign --yes "${{ steps.version.outputs.image }}@${{ steps.build.outputs.digest }}"
+      - name: summary
+        run: |
+          echo "image: ${{ steps.version.outputs.image }}:${{ steps.version.outputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest: ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
