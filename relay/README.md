@@ -46,7 +46,7 @@ phone app ══ TLS 1.3, both sides authenticated ══▶ relay ──TCP─�
 ## Run it
 
 ```sh
-mkdir browsarr-relay && cd browsarr-relay
+mkdir browsarr && cd browsarr
 curl -fsSLO https://raw.githubusercontent.com/Namho-Kang/browsarr/main/relay/compose.yml
 mkdir relay-data && sudo chown 65532:65532 relay-data && chmod 700 relay-data
 # edit RELAY_SCOPE and RELAY_ENDPOINTS in compose.yml, then:
@@ -79,11 +79,11 @@ written for it.
 ## Phones
 
 ```sh
-docker exec -it browsarr-relay /relay pair --name "my phone"     # QR code and pairing text; then confirm the phone's fingerprint
-docker exec -it browsarr-relay /relay devices
-docker exec -it browsarr-relay /relay revoke "my phone"           # ends access at once, open connections too
-docker exec -it browsarr-relay /relay scope "my phone" --set 192.168.0.10:8989,192.168.0.11:7878
-docker exec -it browsarr-relay /relay log -n 100
+docker exec -it browsarr /relay pair --name "my phone"     # QR code and pairing text; then confirm the phone's fingerprint
+docker exec -it browsarr /relay devices
+docker exec -it browsarr /relay revoke "my phone"           # ends access at once, open connections too
+docker exec -it browsarr /relay scope "my phone" --set 192.168.0.10:8989,192.168.0.11:7878
+docker exec -it browsarr /relay log -n 100
 ```
 
 In the app: Settings > Relay > scan the QR code (or paste the text under it) > Pair. The app shows the phone's key

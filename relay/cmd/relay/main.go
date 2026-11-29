@@ -1,5 +1,5 @@
 // relay is the Browsarr relay: `relay serve` runs it, the other commands talk to the running relay from inside
-// the container (docker exec -it browsarr-relay relay pair --name "my phone").
+// the container (docker exec -it browsarr relay pair --name "my phone").
 package main
 
 import (
