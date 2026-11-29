@@ -22,6 +22,9 @@ phone app ══ TLS 1.3, both sides authenticated ══▶ relay ──TCP─�
 - **Deny by default.** Unknown keys fail inside the TLS handshake. Destinations outside the scope, loopback,
   link-local (cloud metadata), multicast, the relay's own addresses and the public internet are always refused.
   Without `RELAY_SCOPE` the relay does not start.
+- **The relay's own surroundings are closed too.** Its own published address is never a destination (no loops),
+  and the network it sits on itself (in Docker: the bridge network, whose gateway is the Docker host) is only
+  reachable through a rule written for exactly that network or address, never through a wide scope.
 - **No admin page.** Phones are added and removed with commands inside the container.
 - **One dependency** (`rsc.io/qr`, vendored, for the terminal QR code). The image is `FROM scratch` with one
   static binary: no shell, no libc. It runs as a non-root user with a read-only root filesystem and no
@@ -35,6 +38,10 @@ phone app ══ TLS 1.3, both sides authenticated ══▶ relay ──TCP─�
   nobody). It is not silent the way WireGuard is.
 - If the relay is compromised, the attacker can reach what its scope allows.
 - An unlocked, stolen phone has its owner's access until you revoke it.
+- Someone who floods the port can slow new connections down. Places in the handshake are limited, the longest
+  waiting connection gives way to a new one, and failed handshakes slow an address down, but a large enough
+  flood is a denial of service like against any open port. If an attacker shares your phone's public address
+  (carrier NAT), their failures can delay your phone's new connections for a while.
 
 ## Run it
 
@@ -83,6 +90,19 @@ The tests state the security properties by name: `TestUnauthenticatedPeerLearnsN
 `TestDestinationsOutsideTheScopeAreRefused`, `TestLoopbackLinkLocalAndOwnAddressAlwaysRefused`,
 `TestPublicInternetRefused`, `TestHostnameIsResolvedOnceAndPinned`, `TestPhoneCannotWidenItsOwnScope`,
 `TestStartupFailsClosed`, `TestAuditLogHasNoSecrets`, `FuzzReadRequest`.
+
+## Review
+
+2026-11-29: a hostile review by a second AI model found four problems and four notes; all are fixed and each has
+a regression test: the Docker host and the relay's own published address were reachable through a wide scope
+(`TestTheRelaysOwnNetworkNeedsARuleWrittenForIt`, `TestTheRelaysOwnPublishedAddressIsNeverADestination`,
+`TestADeviceCannotReachTheDockerHostThroughAWideScope`); silent connections could occupy every place in the
+handshake (`TestStalledConnectionsCannotKeepTheOwnerOut`); a paired phone could grow the audit log without bound
+(`TestAFloodOfEventsCannotGrowTheLogWithoutBound`, `TestTheLogFileHasASizeLimit`); a phone could claim a name
+with invisible or direction-changing characters (`TestMalformedIsRefused`); a phone waiting for approval was kept
+connected after the owner's terminal left (`TestAPhoneWaitingForApprovalIsLetGoWhenTheWindowCloses`); network and
+broadcast addresses counted as hosts (`TestNetworkAndBroadcastAddressesAreNotHosts`). No human security
+professional has reviewed the relay yet.
 
 ## Wire format
 

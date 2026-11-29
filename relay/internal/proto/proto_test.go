@@ -40,6 +40,9 @@ func TestMalformedIsRefused(t *testing.T) {
 		"enroll short":      frame(TypeEnroll, make([]byte, CodeLen)),
 		"enroll name ctrl":  EncodeEnroll(make([]byte, CodeLen), "a\nb"),
 		"status with body":  frame(TypeStatus, []byte{1}),
+		"name rtl override": EncodeEnroll(make([]byte, CodeLen), "phone\u202eenohp"),
+		"name zero width":   EncodeEnroll(make([]byte, CodeLen), "my\u200bphone"),
+		"name bad utf8":     EncodeEnroll(make([]byte, CodeLen), "a\xffb"),
 	}
 	for name, raw := range cases {
 		if _, err := ReadRequest(bytes.NewReader(raw)); err == nil {

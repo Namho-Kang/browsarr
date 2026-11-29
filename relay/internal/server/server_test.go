@@ -494,3 +494,83 @@ func TestAuditLogHasNoSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestStalledConnectionsCannotKeepTheOwnerOut(t *testing.T) {
+	h := start(t)
+	id := h.enroll("phone")
+	// far more silent connections than there are places in the handshake, all from the owner's own address
+	var held []net.Conn
+	defer func() {
+		for _, c := range held {
+			c.Close()
+		}
+	}()
+	for i := 0; i < maxPreAuth+50; i++ {
+		c, err := net.Dial("tcp", h.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+	}
+	time.Sleep(200 * time.Millisecond)
+	for i := 0; i < 5; i++ {
+		conn, status := h.talk(clientConfig(&id), proto.EncodeStatus())
+		if status != proto.StatusOK {
+			t.Fatalf("attempt %d: the owner was kept out (status %d)", i, status)
+		}
+		conn.Close()
+	}
+	h.srv.mu.Lock()
+	waiting := len(h.srv.preAuth)
+	h.srv.mu.Unlock()
+	if waiting > maxPreAuthPerAddr {
+		t.Fatalf("%d connections from one address are still in the handshake", waiting)
+	}
+}
+
+func TestAPhoneWaitingForApprovalIsLetGoWhenTheWindowCloses(t *testing.T) {
+	h := start(t)
+	payload, offer, _, _, _ := h.srv.OpenPairing("phone", nil)
+	id := newIdentity(t)
+	result := make(chan int, 1)
+	go func() {
+		_, status := h.talk(clientConfig(&id), proto.EncodeEnroll(codeOf(t, payload), "phone"))
+		result <- status
+	}()
+	<-offer
+	// the owner's terminal goes away without an answer
+	h.srv.ClosePairing()
+	select {
+	case status := <-result:
+		if status != proto.StatusDenied {
+			t.Fatalf("status %d", status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the phone's connection was kept waiting after the window closed")
+	}
+	if len(h.srv.Devices()) != 0 {
+		t.Fatal("a device was enrolled without an answer")
+	}
+}
+
+func TestADeviceCannotReachTheDockerHostThroughAWideScope(t *testing.T) {
+	h := start(t)
+	id := h.enroll("phone")
+	if _, err := h.srv.SetScope("phone", []string{"172.16.0.0/12", "192.168.0.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.policy.Local = func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("172.17.0.2/16")} }
+	h.srv.policy.Endpoints = []netip.AddrPort{netip.MustParseAddrPort("192.168.0.5:8443")}
+	for _, c := range []struct {
+		host string
+		port uint16
+	}{{"172.17.0.1", 2375}, {"172.17.0.2", 8443}, {"192.168.0.5", 8443}} {
+		conn, status := h.talk(clientConfig(&id), proto.EncodeConnect(c.host, c.port))
+		if status != proto.StatusDenied {
+			t.Errorf("%s:%d: status %d", c.host, c.port, status)
+		}
+		if conn != nil {
+			conn.Close()
+		}
+	}
+}
