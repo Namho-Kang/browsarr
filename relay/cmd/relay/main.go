@@ -1,5 +1,5 @@
 // relay is the Browsarr relay: `relay serve` runs it, the other commands talk to the running relay from inside
-// the container (docker exec -it browsarr relay pair --name "my phone").
+// the container (docker exec -it browsarr /browsarr pair --name "my phone").
 package main
 
 import (
@@ -47,13 +47,13 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `Browsarr relay
 
-  relay serve                              run the relay (the container's command)
-  relay pair --name <name> [--scope a,b]   show a pairing code for one new phone, then ask to confirm it
-  relay devices                            list enrolled phones
-  relay revoke <name|fingerprint>          end a phone's access at once
-  relay scope <name> --set <a,b>           change what a phone may reach (192.168.0.0/24 or 192.168.0.10:8989)
-  relay log [-n 50]                        last lines of the audit log
-  relay health                             exit 0 when the relay is running
+  browsarr serve                              run the relay (the container's command)
+  browsarr pair --name <name> [--scope a,b]   show a pairing code for one new phone, then ask to confirm it
+  browsarr devices                            list enrolled phones
+  browsarr revoke <name|fingerprint>          end a phone's access at once
+  browsarr scope <name> --set <a,b>           change what a phone may reach (192.168.0.0/24 or 192.168.0.10:8989)
+  browsarr log [-n 50]                        last lines of the audit log
+  browsarr health                             exit 0 when the relay is running
 `)
 	os.Exit(2)
 }
@@ -161,7 +161,7 @@ func pair(args []string) {
 	scopeFlag := fs.String("scope", "", "what this phone may reach; empty = the relay's RELAY_SCOPE")
 	_ = fs.Parse(args)
 	if *name == "" {
-		die("give the phone a name: relay pair --name \"my phone\"")
+		die("give the phone a name: browsarr pair --name \"my phone\"")
 	}
 	conn, out, in := dial()
 	defer conn.Close()
@@ -191,7 +191,7 @@ func orDefault(list []string, fallback string) []string {
 func devices() {
 	reply := ask(server.ControlRequest{Cmd: "devices"})
 	if len(reply.Devices) == 0 {
-		fmt.Println("No phone is enrolled. Run: relay pair --name \"my phone\"")
+		fmt.Println("No phone is enrolled. Run: browsarr pair --name \"my phone\"")
 		return
 	}
 	for _, d := range reply.Devices {

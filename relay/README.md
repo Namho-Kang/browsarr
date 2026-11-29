@@ -59,12 +59,12 @@ The image is built by this repository's workflow (`.github/workflows/relay-image
 signed without a key: the signature says which workflow run built it. To check it before you run it:
 
 ```sh
-cosign verify ghcr.io/namho-kang/browsarr-relay:0.1.0 \
+cosign verify ghcr.io/namho-kang/browsarr:0.1.1 \
   --certificate-identity-regexp '^https://github.com/Namho-Kang/browsarr/\.github/workflows/relay-image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-To build it yourself instead: `git clone` this repository and `docker build -t browsarr-relay:local relay`.
+To build it yourself instead: `git clone` this repository and `docker build -t browsarr:local relay`.
 
 | Setting | Meaning |
 |---|---|
@@ -79,11 +79,11 @@ written for it.
 ## Phones
 
 ```sh
-docker exec -it browsarr /relay pair --name "my phone"     # QR code and pairing text; then confirm the phone's fingerprint
-docker exec -it browsarr /relay devices
-docker exec -it browsarr /relay revoke "my phone"           # ends access at once, open connections too
-docker exec -it browsarr /relay scope "my phone" --set 192.168.0.10:8989,192.168.0.11:7878
-docker exec -it browsarr /relay log -n 100
+docker exec -it browsarr /browsarr pair --name "my phone"     # QR code and pairing text; then confirm the phone's fingerprint
+docker exec -it browsarr /browsarr devices
+docker exec -it browsarr /browsarr revoke "my phone"           # ends access at once, open connections too
+docker exec -it browsarr /browsarr scope "my phone" --set 192.168.0.10:8989,192.168.0.11:7878
+docker exec -it browsarr /browsarr log -n 100
 ```
 
 In the app: Settings > Relay > scan the QR code (or paste the text under it) > Pair. The app shows the phone's key
@@ -104,7 +104,7 @@ paths, headers, codes or keys.
 ```sh
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -race ./...
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzReadRequest -fuzztime 30s ./internal/proto
-docker build -t browsarr-relay:local .
+docker build -t browsarr:local .
 ```
 
 The tests state the security properties by name: `TestUnauthenticatedPeerLearnsNothing`,

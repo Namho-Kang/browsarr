@@ -1,6 +1,6 @@
 services:
   browsarr:
-    image: ghcr.io/namho-kang/browsarr-relay:0.1.0   # pin the digest (@sha256:...) once you have verified it
+    image: ghcr.io/namho-kang/browsarr:0.1.1   # pin the digest (@sha256:...) once you have verified it
     container_name: browsarr
     restart: unless-stopped
     user: "65532:65532"
@@ -19,6 +19,6 @@ services:
     volumes:
       - ./relay-data:/data   # must belong to uid 65532 and be mode 700: chown 65532:65532 relay-data && chmod 700 relay-data
     healthcheck:
-      test: ["CMD", "/relay", "health"]
+      test: ["CMD", "/browsarr", "health"]
       interval: 30s
       timeout: 5s
