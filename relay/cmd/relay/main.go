@@ -1,0 +1,235 @@
+// relay is the Browsarr relay: `relay serve` runs it, the other commands talk to the running relay from inside
+// the container (docker exec -it browsarr-relay relay pair --name "my phone").
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Namho-Kang/browsarr/relay/internal/server"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	switch os.Args[1] {
+	case "serve":
+		serve()
+	case "pair":
+		pair(os.Args[2:])
+	case "devices":
+		devices()
+	case "revoke":
+		oneDevice("revoke", os.Args[2:])
+	case "scope":
+		scope(os.Args[2:])
+	case "log":
+		logTail(os.Args[2:])
+	case "health":
+		health()
+	case "version":
+		fmt.Println(server.RelayVersion)
+	default:
+		usage()
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `Browsarr relay
+
+  relay serve                              run the relay (the container's command)
+  relay pair --name <name> [--scope a,b]   show a pairing code for one new phone, then ask to confirm it
+  relay devices                            list enrolled phones
+  relay revoke <name|fingerprint>          end a phone's access at once
+  relay scope <name> --set <a,b>           change what a phone may reach (192.168.0.0/24 or 192.168.0.10:8989)
+  relay log [-n 50]                        last lines of the audit log
+  relay health                             exit 0 when the relay is running
+`)
+	os.Exit(2)
+}
+
+func die(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	os.Exit(1)
+}
+
+func serve() {
+	cfg, err := server.ConfigFromEnv(server.EnvOf())
+	if err != nil {
+		die("not starting: %v", err)
+	}
+	srv, err := server.New(cfg)
+	if err != nil {
+		die("not starting: %v", err)
+	}
+	control, err := server.ListenControl(cfg.Control)
+	if err != nil {
+		die("not starting: control socket: %v", err)
+	}
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		die("not starting: %v", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+		control.Close()
+	}()
+	go srv.ServeControl(ctx, control)
+	fmt.Printf("browsarr-relay %s listening on %s\nrelay key fingerprint %s\nscope %s\n",
+		server.RelayVersion, cfg.Listen, srv.Pin(), strings.Join(cfg.ScopeText, ", "))
+	if err := srv.Serve(ctx, ln); err != nil {
+		die("stopped: %v", err)
+	}
+}
+
+func controlPath() string {
+	if p := os.Getenv("RELAY_CONTROL"); p != "" {
+		return p
+	}
+	return "/run/browsarr-relay/control.sock"
+}
+
+func dial() (net.Conn, *json.Encoder, *bufio.Reader) {
+	conn, err := net.DialTimeout("unix", controlPath(), 3*time.Second)
+	if err != nil {
+		die("the relay is not running here (%v)", err)
+	}
+	return conn, json.NewEncoder(conn), bufio.NewReader(conn)
+}
+
+func read(in *bufio.Reader) server.ControlReply {
+	line, err := in.ReadBytes('\n')
+	if err != nil {
+		die("the relay closed the connection")
+	}
+	var reply server.ControlReply
+	if err := json.Unmarshal(line, &reply); err != nil {
+		die("unexpected answer from the relay")
+	}
+	if reply.Error != "" {
+		die("%s", reply.Error)
+	}
+	return reply
+}
+
+func ask(req server.ControlRequest) server.ControlReply {
+	conn, out, in := dial()
+	defer conn.Close()
+	_ = out.Encode(req)
+	return read(in)
+}
+
+func splitScope(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func short(fp string) string {
+	if len(fp) < 16 {
+		return fp
+	}
+	return fp[:8] + " " + fp[8:16]
+}
+
+func pair(args []string) {
+	fs := flag.NewFlagSet("pair", flag.ExitOnError)
+	name := fs.String("name", "", "a name for the phone, e.g. \"my phone\"")
+	scopeFlag := fs.String("scope", "", "what this phone may reach; empty = the relay's RELAY_SCOPE")
+	_ = fs.Parse(args)
+	if *name == "" {
+		die("give the phone a name: relay pair --name \"my phone\"")
+	}
+	conn, out, in := dial()
+	defer conn.Close()
+	_ = out.Encode(server.ControlRequest{Cmd: "pair", Name: *name, Scope: splitScope(*scopeFlag)})
+	offer := read(in)
+	fmt.Println()
+	printQR(offer.Pairing)
+	fmt.Printf("\nScan this in the Browsarr app (Settings > Relay), or paste this text there:\n\n%s\n\n", offer.Pairing)
+	fmt.Printf("This relay's key fingerprint: %s\nThe code works once and only until %s.\nWaiting for the phone...\n", short(offer.Pin), offer.Expires)
+	cand := read(in)
+	fmt.Printf("\nA phone calling itself %q presented the code.\nIts key fingerprint is:  %s\n", cand.Phone, short(cand.Candidate))
+	fmt.Printf("Check that the phone shows the same fingerprint. Enrol it as %q? [y/N] ", *name)
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	accept := strings.EqualFold(strings.TrimSpace(answer), "y") || strings.EqualFold(strings.TrimSpace(answer), "yes")
+	_ = out.Encode(server.ControlConfirm{Accept: accept})
+	done := read(in)
+	fmt.Printf("Enrolled %q. It may reach: %s\n", done.Device.Name, strings.Join(orDefault(done.Device.Scope, "the relay's scope"), ", "))
+}
+
+func orDefault(list []string, fallback string) []string {
+	if len(list) == 0 {
+		return []string{fallback}
+	}
+	return list
+}
+
+func devices() {
+	reply := ask(server.ControlRequest{Cmd: "devices"})
+	if len(reply.Devices) == 0 {
+		fmt.Println("No phone is enrolled. Run: relay pair --name \"my phone\"")
+		return
+	}
+	for _, d := range reply.Devices {
+		state := "active"
+		if d.Revoked {
+			state = "revoked"
+		}
+		fmt.Printf("%-24s %s  %-8s enrolled %s  last seen %s  scope %s\n", d.Name, short(d.Fingerprint), state,
+			d.Created.Local().Format("2006-01-02"), d.LastSeen.Local().Format("2006-01-02 15:04"),
+			strings.Join(orDefault(d.Scope, strings.Join(reply.Scope, ",")), ","))
+	}
+}
+
+func oneDevice(cmd string, args []string) {
+	if len(args) != 1 {
+		usage()
+	}
+	reply := ask(server.ControlRequest{Cmd: cmd, Name: args[0]})
+	fmt.Printf("%q is revoked. Its open connections were closed.\n", reply.Device.Name)
+}
+
+func scope(args []string) {
+	if len(args) < 1 {
+		usage()
+	}
+	fs := flag.NewFlagSet("scope", flag.ExitOnError)
+	set := fs.String("set", "", "comma separated: networks (192.168.0.0/24) or addresses with a port (192.168.0.10:8989)")
+	_ = fs.Parse(args[1:])
+	if *set == "" {
+		usage()
+	}
+	reply := ask(server.ControlRequest{Cmd: "scope", Name: args[0], Scope: splitScope(*set)})
+	fmt.Printf("%q may now reach: %s\n", reply.Device.Name, strings.Join(reply.Device.Scope, ", "))
+}
+
+func logTail(args []string) {
+	fs := flag.NewFlagSet("log", flag.ExitOnError)
+	n := fs.Int("n", 50, "lines")
+	_ = fs.Parse(args)
+	for _, line := range ask(server.ControlRequest{Cmd: "log", Lines: *n}).Log {
+		fmt.Println(line)
+	}
+}
+
+func health() {
+	ask(server.ControlRequest{Cmd: "health"})
+}
