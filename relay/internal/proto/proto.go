@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -120,9 +122,14 @@ func cleanHost(h string) (string, bool) {
 	return h, true
 }
 
+// printable accepts letters, digits, punctuation and plain spaces. Control characters, invisible format
+// characters and direction overrides are refused: the name is shown to the owner at pairing.
 func printable(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
 	for _, c := range s {
-		if c < 0x20 || c == 0x7f || c == 0xfffd {
+		if c == unicode.ReplacementChar || !(unicode.IsPrint(c)) {
 			return false
 		}
 	}

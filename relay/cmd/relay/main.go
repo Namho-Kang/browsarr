@@ -142,11 +142,17 @@ func splitScope(s string) []string {
 	return out
 }
 
+// short shows the first 96 bits of a fingerprint in groups of four, enough that a look-alike cannot be made
+// by trying keys, and short enough to compare by eye.
 func short(fp string) string {
-	if len(fp) < 16 {
+	if len(fp) < 24 {
 		return fp
 	}
-	return fp[:8] + " " + fp[8:16]
+	var groups []string
+	for i := 0; i < 24; i += 4 {
+		groups = append(groups, fp[i:i+4])
+	}
+	return strings.Join(groups, " ")
 }
 
 func pair(args []string) {
@@ -166,7 +172,7 @@ func pair(args []string) {
 	fmt.Printf("\nScan this in the Browsarr app (Settings > Relay), or paste this text there:\n\n%s\n\n", offer.Pairing)
 	fmt.Printf("This relay's key fingerprint: %s\nThe code works once and only until %s.\nWaiting for the phone...\n", short(offer.Pin), offer.Expires)
 	cand := read(in)
-	fmt.Printf("\nA phone calling itself %q presented the code.\nIts key fingerprint is:  %s\n", cand.Phone, short(cand.Candidate))
+	fmt.Printf("\nA phone presented the code. It calls itself %q (any phone can claim any name: go by the fingerprint).\nIts key fingerprint is:  %s\n", cand.Phone, short(cand.Candidate))
 	fmt.Printf("Check that the phone shows the same fingerprint. Enrol it as %q? [y/N] ", *name)
 	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	accept := strings.EqualFold(strings.TrimSpace(answer), "y") || strings.EqualFold(strings.TrimSpace(answer), "yes")

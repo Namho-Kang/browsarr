@@ -14,6 +14,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,11 +28,12 @@ import (
 const (
 	RelayVersion = "0.1.0"
 
-	handshakeTimeout  = 5 * time.Second
+	handshakeTimeout  = 3 * time.Second
 	requestTimeout    = 5 * time.Second
 	dialTimeout       = 10 * time.Second
 	idleTimeout       = 5 * time.Minute
-	maxPreAuth        = 64
+	maxPreAuth        = 256 // peers in the handshake at once
+	maxPreAuthPerAddr = 4   // of those, from one address
 	maxStreamsPerDev  = 64
 	pairingWindow     = 10 * time.Minute
 	maxPairingMisses  = 5
@@ -50,7 +53,7 @@ type Server struct {
 	dial  func(ctx context.Context, dest netip.AddrPort) (net.Conn, error)
 	clock atomic.Pointer[func() time.Time]
 
-	preAuth chan struct{}
+	preAuth map[net.Conn]preAuthEntry // connections that have not finished the handshake yet
 
 	mu      sync.Mutex
 	streams map[string]map[net.Conn]struct{} // device fingerprint -> its open connections
@@ -61,6 +64,11 @@ type Server struct {
 	}
 }
 
+type preAuthEntry struct {
+	key   netip.Prefix
+	start time.Time
+}
+
 type pairing struct {
 	code     []byte
 	name     string
@@ -68,6 +76,8 @@ type pairing struct {
 	expires  time.Time
 	misses   int
 	pending  bool
+	done     chan struct{} // closed when the window ends for any reason
+	once     sync.Once
 	offer    chan candidate // to the CLI: a phone presented the code
 	decision chan bool      // from the CLI: the owner's answer
 }
@@ -92,10 +102,21 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg: cfg, cert: cert, pin: pin, devices: devices,
 		audit:   store.OpenAudit(cfg.DataDir, cfg.LogDays),
-		policy:  policy.Policy{Resolver: net.DefaultResolver, Own: ownAddrs()},
+		policy:  policy.Policy{Resolver: net.DefaultResolver, Local: localNetworks},
 		limiter: newLimiter(),
-		preAuth: make(chan struct{}, maxPreAuth),
+		preAuth: map[net.Conn]preAuthEntry{},
 		streams: map[string]map[net.Conn]struct{}{},
+	}
+	// the relay's own published addresses are never destinations: that would loop back into the relay
+	s.policy.EndpointNames = map[string]uint16{}
+	for _, e := range cfg.Endpoints {
+		if ap, err := netip.ParseAddrPort(e); err == nil {
+			s.policy.Endpoints = append(s.policy.Endpoints, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
+		} else if host, port, err := net.SplitHostPort(e); err == nil {
+			if n, err := strconv.Atoi(port); err == nil {
+				s.policy.EndpointNames[strings.ToLower(host)] = uint16(n)
+			}
+		}
 	}
 	clock := time.Now
 	s.clock.Store(&clock)
@@ -105,13 +126,15 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-func ownAddrs() []netip.Addr {
-	var out []netip.Addr
+// localNetworks are the networks of the relay's own interfaces, read each time they are needed.
+func localNetworks() []netip.Prefix {
+	var out []netip.Prefix
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
 		if ipnet, ok := a.(*net.IPNet); ok {
 			if addr, ok := netip.AddrFromSlice(ipnet.IP); ok {
-				out = append(out, addr.Unmap())
+				bits, _ := ipnet.Mask.Size()
+				out = append(out, netip.PrefixFrom(addr.Unmap(), bits))
 			}
 		}
 	}
@@ -238,10 +261,7 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
 	if remote.IsValid() && s.limiter.Blocked(remote) {
 		return
 	}
-	// a bounded number of peers may be in the handshake at once; the rest are dropped, not queued
-	select {
-	case s.preAuth <- struct{}{}:
-	default:
+	if !s.admit(raw, remote) {
 		return
 	}
 	conn := tls.Server(raw, cfg)
@@ -249,9 +269,13 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
 	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	err := conn.HandshakeContext(hctx)
 	cancel()
-	<-s.preAuth
+	evicted := !s.release(raw)
 	if err != nil {
-		s.handshakeFailed(remote)
+		// a connection that was pushed out to make room is not held against its address: on an address the
+		// owner shares with others that would be a way to lock the owner out
+		if !evicted {
+			s.handshakeFailed(remote)
+		}
 		return
 	}
 	fp, dev, err := s.identify(conn.ConnectionState())
@@ -287,6 +311,51 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
 	default:
 		_, _ = conn.Write([]byte{proto.StatusBadRequest})
 	}
+}
+
+// admit lets a new connection into the handshake. One address may hold only a few places, and when its places
+// (or all places) are taken, the connection that has waited longest gives way to the newcomer. A phone's
+// handshake takes a fraction of a second, so connections that just sit there cannot keep the owner out.
+func (s *Server) admit(conn net.Conn, remote netip.Addr) bool {
+	key := netip.Prefix{}
+	if remote.IsValid() {
+		key = limitKey(remote)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	same := 0
+	var oldest, oldestSame net.Conn
+	var oldestStart, oldestSameStart time.Time
+	for c, e := range s.preAuth {
+		if e.key == key {
+			same++
+			if oldestSame == nil || e.start.Before(oldestSameStart) {
+				oldestSame, oldestSameStart = c, e.start
+			}
+		}
+		if oldest == nil || e.start.Before(oldestStart) {
+			oldest, oldestStart = c, e.start
+		}
+	}
+	// refusing the newcomer would let whoever shares the owner's address keep the owner out
+	if same >= maxPreAuthPerAddr && oldestSame != nil {
+		delete(s.preAuth, oldestSame)
+		_ = oldestSame.Close()
+	} else if len(s.preAuth) >= maxPreAuth && oldest != nil {
+		delete(s.preAuth, oldest)
+		_ = oldest.Close()
+	}
+	s.preAuth[conn] = preAuthEntry{key: key, start: s.now()}
+	return true
+}
+
+// release takes a connection out of the handshake table and reports whether it was still in it.
+func (s *Server) release(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, present := s.preAuth[conn]
+	delete(s.preAuth, conn)
+	return present
 }
 
 func deviceName(dev *store.Device) string {
@@ -527,11 +596,15 @@ func (s *Server) OpenPairing(name string, scope []string) (payload string, offer
 	}
 	p := &pairing{
 		code: code, name: name, scope: scope, expires: s.now().Add(pairingWindow),
-		offer: make(chan candidate, 1), decision: make(chan bool, 1),
+		offer: make(chan candidate, 1), decision: make(chan bool, 1), done: make(chan struct{}),
 	}
 	s.mu.Lock()
+	previous := s.pairing
 	s.pairing = p
 	s.mu.Unlock()
+	if previous != nil {
+		previous.once.Do(func() { close(previous.done) })
+	}
 	raw, _ := json.Marshal(PairingOffer{V: 1, Pin: s.pin, Code: base64.RawURLEncoding.EncodeToString(code), Endpoints: s.cfg.Endpoints})
 	return "browsarr-relay:" + base64.RawURLEncoding.EncodeToString(raw), p.offer, p.decision, p.expires, nil
 }
@@ -539,8 +612,12 @@ func (s *Server) OpenPairing(name string, scope []string) (payload string, offer
 // ClosePairing ends the window, used or not.
 func (s *Server) ClosePairing() {
 	s.mu.Lock()
+	p := s.pairing
 	s.pairing = nil
 	s.mu.Unlock()
+	if p != nil {
+		p.once.Do(func() { close(p.done) })
+	}
 }
 
 func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp string, req proto.Request, remote netip.Addr) {
@@ -569,10 +646,16 @@ func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp st
 	accepted := false
 	select {
 	case accepted = <-p.decision:
+	case <-p.done: // the owner's terminal went away or opened another window: nobody is left to say yes
 	case <-time.After(time.Until(p.expires)):
 	case <-ctx.Done():
 	}
-	s.ClosePairing()
+	s.mu.Lock()
+	if s.pairing == p {
+		s.pairing = nil
+	}
+	s.mu.Unlock()
+	p.once.Do(func() { close(p.done) })
 	if !accepted {
 		_, _ = conn.Write([]byte{proto.StatusDenied})
 		return

@@ -93,8 +93,13 @@ type Resolver interface {
 
 type Policy struct {
 	Resolver Resolver
-	// Own are the relay's own addresses (its container interfaces); they are never a destination.
-	Own []netip.Addr
+	// Local returns the networks the relay's own interfaces are on (in a container: its bridge network, whose
+	// gateway is the Docker host). It is asked on every decision, so an address that changes is followed.
+	Local func() []netip.Prefix
+	// Endpoints are the relay's own published addresses. Connecting to them would loop back into the relay.
+	Endpoints []netip.AddrPort
+	// EndpointNames are host names of the relay's own published addresses, with their port.
+	EndpointNames map[string]uint16
 }
 
 var (
@@ -104,6 +109,9 @@ var (
 
 // Decide returns the one address to connect to, or ErrDenied. scope is the device's scope.
 func (p Policy) Decide(ctx context.Context, scope []Rule, host string, port uint16) (netip.AddrPort, error) {
+	if p.EndpointNames[host] == port && port != 0 {
+		return netip.AddrPort{}, ErrDenied
+	}
 	var addrs []netip.Addr
 	if literal, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{literal}
@@ -145,8 +153,8 @@ func (p Policy) allowed(scope []Rule, addr netip.Addr, port uint16) bool {
 			return false
 		}
 	}
-	for _, own := range p.Own {
-		if own.Unmap() == addr {
+	for _, e := range p.Endpoints {
+		if e.Addr().Unmap() == addr && e.Port() == port {
 			return false
 		}
 	}
@@ -154,10 +162,47 @@ func (p Policy) allowed(scope []Rule, addr netip.Addr, port uint16) bool {
 	if !addr.IsPrivate() {
 		return false
 	}
-	for _, rule := range scope {
-		if rule.Prefix.Contains(addr) && (rule.Port == 0 || rule.Port == port) {
-			return true
+	// The relay's own network (in a container: the bridge network and its gateway, which is the Docker host) is
+	// only reachable through a rule written for it: a rule at least as narrow as that network. A wide scope such
+	// as 172.16.0.0/12 does not open it by accident.
+	minBits := 0
+	if p.Local != nil {
+		for _, local := range p.Local() {
+			local = netip.PrefixFrom(local.Addr().Unmap(), local.Bits()).Masked()
+			if local.Contains(addr) && local.Bits() > minBits {
+				minBits = local.Bits()
+			}
+		}
+		for _, own := range p.Local() {
+			if own.Addr().Unmap() == addr {
+				return false // the relay itself is never a destination
+			}
 		}
 	}
+	for _, rule := range scope {
+		if !rule.Prefix.Contains(addr) || (rule.Port != 0 && rule.Port != port) || rule.Prefix.Bits() < minBits {
+			continue
+		}
+		// the network and broadcast addresses of an IPv4 network are not hosts
+		if addr.Is4() && rule.Prefix.Bits() <= 30 && (addr == rule.Prefix.Addr() || addr == lastAddr(rule.Prefix)) {
+			continue
+		}
+		return true
+	}
 	return false
+}
+
+// lastAddr is the highest address of an IPv4 prefix (its broadcast address).
+func lastAddr(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().As4()
+	host := 32 - p.Bits()
+	for i := 3; i >= 0 && host > 0; i-- {
+		n := host
+		if n > 8 {
+			n = 8
+		}
+		b[i] |= byte(1<<n - 1)
+		host -= n
+	}
+	return netip.AddrFrom4(b)
 }

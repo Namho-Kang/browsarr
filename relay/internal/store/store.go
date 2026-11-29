@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -289,7 +290,17 @@ type Audit struct {
 	mu   sync.Mutex
 	path string
 	days int
+	// a paired phone that hammers the relay must not be able to fill the disk through the log
+	minute     time.Time
+	inMinute   int
+	suppressed int
+	writes     int
 }
+
+const (
+	auditPerMinute = 600
+	auditMaxBytes  = 8 << 20
+)
 
 type Entry struct {
 	Time   time.Time `json:"time"`
@@ -317,12 +328,43 @@ func (a *Audit) Write(e Entry) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	minute := e.Time.Truncate(time.Minute)
+	if !minute.Equal(a.minute) {
+		if a.suppressed > 0 {
+			note, _ := json.Marshal(Entry{Time: e.Time, Event: "suppressed", Note: strconv.Itoa(a.suppressed) + " entries left out in one minute"})
+			a.append(note)
+		}
+		a.minute, a.inMinute, a.suppressed = minute, 0, 0
+	}
+	a.inMinute++
+	if a.inMinute > auditPerMinute {
+		a.suppressed++
+		return
+	}
+	a.append(raw)
+}
+
+func (a *Audit) append(line []byte) {
 	f, err := os.OpenFile(a.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	_, _ = f.Write(append(raw, '\n'))
+	_, _ = f.Write(append(line, '\n'))
+	info, _ := f.Stat()
+	f.Close()
+	a.writes++
+	// when the file passes its size limit the older half is dropped
+	if info != nil && info.Size() > auditMaxBytes {
+		raw, err := os.ReadFile(a.path)
+		if err != nil {
+			return
+		}
+		half := raw[len(raw)/2:]
+		if i := strings.IndexByte(string(half), '\n'); i >= 0 {
+			half = half[i+1:]
+		}
+		_ = writeAtomic(a.path, half)
+	}
 }
 
 // Prune drops entries older than the retention time.
