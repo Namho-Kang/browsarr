@@ -1,7 +1,6 @@
 services:
   browsarr-relay:
-    build: .                       # no image is published yet: this builds it from the source next to this file
-    image: browsarr-relay:local
+    image: ghcr.io/namho-kang/browsarr-relay:0.1.0   # pin the digest (@sha256:...) once you have verified it
     container_name: browsarr-relay
     restart: unless-stopped
     user: "65532:65532"

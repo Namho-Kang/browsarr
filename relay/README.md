@@ -3,9 +3,9 @@
 A small container you run at home so the Browsarr phone app can open your self-hosted apps by their private
 addresses (`http://192.168.0.10:8989`) from anywhere, without putting each app behind a reverse proxy.
 
-**Status: early.** The relay runs and its security tests pass, but the phone apps cannot pair with it yet, no
-image is published, and nobody outside the project has reviewed it. Do not rely on it yet. If you already use
-WireGuard or Tailscale, you do not need this.
+**Status: early.** The relay runs, its security tests pass, and the Android app (0.1.6 and later) can pair with
+it and open apps through it. The iPhone app cannot pair yet. Nobody outside the project has reviewed it. If you
+already use WireGuard or Tailscale, you do not need this.
 
 ## How it works
 
@@ -46,13 +46,25 @@ phone app ══ TLS 1.3, both sides authenticated ══▶ relay ──TCP─�
 ## Run it
 
 ```sh
-cd relay
+mkdir browsarr-relay && cd browsarr-relay
+curl -fsSLO https://raw.githubusercontent.com/Namho-Kang/browsarr/main/relay/compose.yml
 mkdir relay-data && sudo chown 65532:65532 relay-data && chmod 700 relay-data
 # edit RELAY_SCOPE and RELAY_ENDPOINTS in compose.yml, then:
-docker compose up -d --build
+docker compose up -d
 ```
 
 Forward one TCP port on your router to the relay's 8443.
+
+The image is built by this repository's workflow (`.github/workflows/relay-image.yml`) for amd64 and arm64 and
+signed without a key: the signature says which workflow run built it. To check it before you run it:
+
+```sh
+cosign verify ghcr.io/namho-kang/browsarr-relay:0.1.0 \
+  --certificate-identity-regexp '^https://github.com/Namho-Kang/browsarr/\.github/workflows/relay-image\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+To build it yourself instead: `git clone` this repository and `docker build -t browsarr-relay:local relay`.
 
 | Setting | Meaning |
 |---|---|
@@ -60,15 +72,26 @@ Forward one TCP port on your router to the relay's 8443.
 | `RELAY_ENDPOINTS` (required) | How phones reach the relay, public name first: `myhome.example.org:8443,192.168.0.5:8443` |
 | `RELAY_LOG_DAYS` | Days the audit log is kept (default 30). |
 
+Apps that run in Docker on the same machine as the relay: use the machine's own address in your network
+(`192.168.0.5:8989`), not a container address. The relay's own Docker network is closed unless you add a rule
+written for it.
+
 ## Phones
 
 ```sh
-docker exec -it browsarr-relay /relay pair --name "my phone"     # QR code; then confirm the phone's fingerprint
+docker exec -it browsarr-relay /relay pair --name "my phone"     # QR code and pairing text; then confirm the phone's fingerprint
 docker exec -it browsarr-relay /relay devices
 docker exec -it browsarr-relay /relay revoke "my phone"           # ends access at once, open connections too
 docker exec -it browsarr-relay /relay scope "my phone" --set 192.168.0.10:8989,192.168.0.11:7878
 docker exec -it browsarr-relay /relay log -n 100
 ```
+
+In the app: Settings > Relay > scan the QR code (or paste the text under it) > Pair. The app shows the phone's key
+fingerprint; the terminal shows the same one and asks `[y/N]`.
+
+Once paired, every app you registered at a private address (`192.168…`, `10…`, `172.16…`, a name without a dot)
+is opened through the relay, at home and away. That way the other end is always your own relay, never a stranger's
+device that happens to have the same address on some other network.
 
 A pairing code works once, for ten minutes, and the phone is only enrolled after you compare its key
 fingerprint with the one on your terminal and answer `y`.
