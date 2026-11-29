@@ -1,4 +1,4 @@
-// Package proto is the only wire format the relay defines itself: one small request header sent inside an
+// Package proto is the only wire format Browsarr defines itself: one small request header sent inside an
 // already mutually authenticated TLS 1.3 connection. Everything about secrecy, integrity, replay and
 // downgrade protection is TLS's job, not this package's.
 package proto
@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	// ALPN is the only protocol name the relay accepts in the TLS handshake.
-	ALPN    = "browsarr-relay/1"
+	// ALPN is the only protocol name Browsarr accepts in the TLS handshake.
+	ALPN    = "browsarr/1"
 	Version = 1
 
 	TypeConnect = 1
@@ -32,7 +32,7 @@ const (
 	MaxNameLen  = 64
 	MaxHostLen  = 253
 	headerLen   = 8
-	magicString = "BRLY"
+	magicString = "BRSR"
 )
 
 // Request is one decoded request. Only the fields of its Type are set.
@@ -136,8 +136,8 @@ func printable(s string) bool {
 	return true
 }
 
-// EncodeConnect and EncodeEnroll build requests; the relay itself only needs them in tests, the phone apps
-// implement the same layout (shared/relay-vectors.json).
+// EncodeConnect and EncodeEnroll build requests; Browsarr itself only needs them in tests, the phone apps
+// implement the same layout.
 func EncodeConnect(host string, port uint16) []byte {
 	payload := make([]byte, 3+len(host))
 	binary.BigEndian.PutUint16(payload[:2], port)

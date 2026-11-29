@@ -1,6 +1,6 @@
-# Builds the relay image for amd64 and arm64, pushes it to ghcr.io, and signs it.
+# Builds the Browsarr container image for amd64 and arm64, pushes it to ghcr.io, and signs it.
 # Runs when a tag like v0.1.1 is pushed, or by hand.
-name: relay image
+name: Browsarr image
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
       # every action is pinned to a commit, not to a tag that can be moved
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: tests (with the race detector) and a short fuzz of the request parser
-        working-directory: relay
+        working-directory: server
         run: |
           docker run --rm -v "$PWD":/src -w /src golang:1.25@sha256:699337d620559a59b4a2bb298ad59611e535d2ee755a34cf2d2a98f37578dc80 \
             sh -c "go vet -mod=vendor ./... && go test -mod=vendor -race -count=1 ./... && go test -mod=vendor -run xxx -fuzz FuzzReadRequest -fuzztime 20s ./internal/proto"
@@ -37,7 +37,7 @@ jobs:
       - id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          context: relay
+          context: server
           platforms: linux/amd64,linux/arm64
           build-args: RUN_TESTS=0
           push: true

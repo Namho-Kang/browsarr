@@ -20,13 +20,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Namho-Kang/browsarr/relay/internal/policy"
-	"github.com/Namho-Kang/browsarr/relay/internal/proto"
-	"github.com/Namho-Kang/browsarr/relay/internal/store"
+	"github.com/Namho-Kang/browsarr/server/internal/policy"
+	"github.com/Namho-Kang/browsarr/server/internal/proto"
+	"github.com/Namho-Kang/browsarr/server/internal/store"
 )
 
 const (
-	RelayVersion = "0.1.0"
+	Version = "0.1.2"
 
 	handshakeTimeout  = 3 * time.Second
 	requestTimeout    = 5 * time.Second
@@ -40,7 +40,7 @@ const (
 	ticketKeyLifetime = 30 * time.Minute
 )
 
-// Server is one running relay.
+// Server is one running Browsarr.
 type Server struct {
 	cfg     Config
 	cert    tls.Certificate
@@ -108,7 +108,7 @@ func New(cfg Config) (*Server, error) {
 		preAuth: map[net.Conn]preAuthEntry{},
 		streams: map[string]map[net.Conn]struct{}{},
 	}
-	// the relay's own published addresses are never destinations: that would loop back into the relay
+	// the container's own published addresses are never destinations: that would loop back into the container
 	s.policy.EndpointNames = map[string]uint16{}
 	for _, e := range cfg.Endpoints {
 		if ap, err := netip.ParseAddrPort(e); err == nil {
@@ -127,7 +127,7 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// localNetworks are the networks of the relay's own interfaces, read each time they are needed.
+// localNetworks are the networks of the container's own interfaces, read each time they are needed.
 func localNetworks() []netip.Prefix {
 	var out []netip.Prefix
 	addrs, _ := net.InterfaceAddrs()
@@ -147,7 +147,7 @@ func (s *Server) now() time.Time { return (*s.clock.Load())() }
 // Wait returns when every connection that was being handled has ended.
 func (s *Server) Wait() { s.active.Wait() }
 
-// Pin is the fingerprint of the relay's key that phones pin at pairing.
+// Pin is the fingerprint of the container's key that phones pin at pairing.
 func (s *Server) Pin() string { return s.pin }
 
 func (s *Server) tlsConfig() *tls.Config {
@@ -214,7 +214,7 @@ func (s *Server) pairingOpen() bool {
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	cfg := s.tlsConfig()
 	go s.housekeeping(ctx, cfg)
-	s.audit.Write(store.Entry{Event: "start", Note: "version " + RelayVersion})
+	s.audit.Write(store.Entry{Event: "start", Note: "version " + Version})
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -311,7 +311,7 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
 	case proto.TypeConnect:
 		s.connect(ctx, conn, raw, fp, *dev, req, remote)
 	case proto.TypeStatus:
-		body, _ := json.Marshal(map[string]any{"version": RelayVersion, "scope": s.scopeOf(*dev), "time": s.now().UTC().Format(time.RFC3339)})
+		body, _ := json.Marshal(map[string]any{"version": Version, "scope": s.scopeOf(*dev), "time": s.now().UTC().Format(time.RFC3339)})
 		out := make([]byte, 3, 3+len(body))
 		out[0] = proto.StatusOK
 		binary.BigEndian.PutUint16(out[1:3], uint16(len(body)))
@@ -614,7 +614,7 @@ func (s *Server) OpenPairing(name string, scope []string) (payload string, offer
 		previous.once.Do(func() { close(previous.done) })
 	}
 	raw, _ := json.Marshal(PairingOffer{V: 1, Pin: s.pin, Code: base64.RawURLEncoding.EncodeToString(code), Endpoints: s.cfg.Endpoints})
-	return "browsarr-relay:" + base64.RawURLEncoding.EncodeToString(raw), p.offer, p.decision, p.expires, nil
+	return "browsarr:" + base64.RawURLEncoding.EncodeToString(raw), p.offer, p.decision, p.expires, nil
 }
 
 // ClosePairing ends the window, used or not.

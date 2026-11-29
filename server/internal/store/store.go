@@ -1,4 +1,4 @@
-// Package store keeps the relay's small state on disk: its own key, the enrolled devices and the audit log.
+// Package store keeps the container's small state on disk: its own key, the enrolled devices and the audit log.
 package store
 
 import (
@@ -24,7 +24,7 @@ import (
 )
 
 // Fingerprint is the SHA-256 of a certificate's SubjectPublicKeyInfo, in hex. It is how the phone knows the
-// relay and how the relay knows a phone; no certificate authority is involved.
+// container and how the container knows a phone; no certificate authority is involved.
 func Fingerprint(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	return hex.EncodeToString(sum[:])
@@ -42,7 +42,7 @@ func CheckDir(dir string) error {
 	if info.Mode().Perm()&0o002 != 0 {
 		return fmt.Errorf("data directory %s is writable by everyone (chmod 700)", dir)
 	}
-	for _, name := range []string{"relay.key", "devices.json"} {
+	for _, name := range []string{"browsarr.key", "devices.json"} {
 		fi, err := os.Stat(filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -57,10 +57,10 @@ func CheckDir(dir string) error {
 	return nil
 }
 
-// LoadIdentity returns the relay's long-term key and self-signed certificate, creating them on first start.
+// LoadIdentity returns the container's long-term key and self-signed certificate, creating them on first start.
 // The certificate carries no name: nothing in it identifies the owner to a scanner.
 func LoadIdentity(dir string) (tls.Certificate, string, error) {
-	path := filepath.Join(dir, "relay.key")
+	path := filepath.Join(dir, "browsarr.key")
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -290,7 +290,7 @@ type Audit struct {
 	mu   sync.Mutex
 	path string
 	days int
-	// a paired phone that hammers the relay must not be able to fill the disk through the log
+	// a paired phone that hammers the container must not be able to fill the disk through the log
 	minute     time.Time
 	inMinute   int
 	suppressed int
