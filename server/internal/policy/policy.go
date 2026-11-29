@@ -25,7 +25,7 @@ func (r Rule) String() string {
 	return r.Prefix.Addr().String() + ":" + strconv.Itoa(int(r.Port))
 }
 
-// ParseRule reads a scope entry. Only private address space can be put in a scope: the relay is never a way
+// ParseRule reads a scope entry. Only private address space can be put in a scope: the container is never a way
 // out to the internet.
 func ParseRule(s string) (Rule, error) {
 	s = strings.TrimSpace(s)
@@ -85,7 +85,7 @@ func privatePrefix(p netip.Prefix) bool {
 	return false
 }
 
-// Resolver turns a host name into addresses. The relay resolves a name once per connection and connects to the
+// Resolver turns a host name into addresses. The container resolves a name once per connection and connects to the
 // address it checked, so an answer that changes between check and connect (DNS rebinding) cannot slip through.
 type Resolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
@@ -93,12 +93,12 @@ type Resolver interface {
 
 type Policy struct {
 	Resolver Resolver
-	// Local returns the networks the relay's own interfaces are on (in a container: its bridge network, whose
+	// Local returns the networks the container's own interfaces are on (in Docker: its bridge network, whose
 	// gateway is the Docker host). It is asked on every decision, so an address that changes is followed.
 	Local func() []netip.Prefix
-	// Endpoints are the relay's own published addresses. Connecting to them would loop back into the relay.
+	// Endpoints are the container's own published addresses. Connecting to them would loop back into the container.
 	Endpoints []netip.AddrPort
-	// EndpointNames are host names of the relay's own published addresses, with their port.
+	// EndpointNames are host names of the container's own published addresses, with their port.
 	EndpointNames map[string]uint16
 }
 
@@ -158,11 +158,11 @@ func (p Policy) allowed(scope []Rule, addr netip.Addr, port uint16) bool {
 			return false
 		}
 	}
-	// the relay is not a way out to the internet
+	// the container is not a way out to the internet
 	if !addr.IsPrivate() {
 		return false
 	}
-	// The relay's own network (in a container: the bridge network and its gateway, which is the Docker host) is
+	// The container's own network (in Docker: the bridge network and its gateway, which is the Docker host) is
 	// only reachable through a rule written for it: a rule at least as narrow as that network. A wide scope such
 	// as 172.16.0.0/12 does not open it by accident.
 	minBits := 0
@@ -175,7 +175,7 @@ func (p Policy) allowed(scope []Rule, addr netip.Addr, port uint16) bool {
 		}
 		for _, own := range p.Local() {
 			if own.Addr().Unmap() == addr {
-				return false // the relay itself is never a destination
+				return false // the container itself is never a destination
 			}
 		}
 	}

@@ -108,8 +108,8 @@ func TestHostnameIsResolvedOnceAndPinned(t *testing.T) {
 	}
 }
 
-func TestTheRelaysOwnNetworkNeedsARuleWrittenForIt(t *testing.T) {
-	// in a container the relay sits on a bridge network whose gateway is the Docker host
+func TestTheContainersOwnNetworkNeedsARuleWrittenForIt(t *testing.T) {
+	// in Docker the container sits on a bridge network whose gateway is the Docker host
 	p := Policy{Local: func() []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix("172.17.0.2/16")} }}
 	wide := scope(t, "172.16.0.0/12,192.168.0.0/24")
 	for _, c := range []struct {
@@ -131,18 +131,18 @@ func TestTheRelaysOwnNetworkNeedsARuleWrittenForIt(t *testing.T) {
 		}
 	}
 	if _, err := p.Decide(context.Background(), scope(t, "172.17.0.0/16"), "172.17.0.2", 80); err != ErrDenied {
-		t.Errorf("the relay itself: %v", err)
+		t.Errorf("the container itself: %v", err)
 	}
 }
 
-func TestTheRelaysOwnPublishedAddressIsNeverADestination(t *testing.T) {
+func TestTheContainersOwnPublishedAddressIsNeverADestination(t *testing.T) {
 	p := Policy{
 		Endpoints:     []netip.AddrPort{netip.MustParseAddrPort("192.168.0.5:8443")},
 		EndpointNames: map[string]uint16{"myhome.example.org": 8443},
-		Resolver:      fakeResolver{"myhome.example.org": {"192.168.0.5"}, "relay.lan": {"192.168.0.5"}},
+		Resolver:      fakeResolver{"myhome.example.org": {"192.168.0.5"}, "box.lan": {"192.168.0.5"}},
 	}
 	lan := scope(t, "192.168.0.0/24")
-	for _, host := range []string{"192.168.0.5", "myhome.example.org", "relay.lan", "::ffff:192.168.0.5"} {
+	for _, host := range []string{"192.168.0.5", "myhome.example.org", "box.lan", "::ffff:192.168.0.5"} {
 		if _, err := p.Decide(context.Background(), lan, host, 8443); err != ErrDenied {
 			t.Errorf("%s:8443: %v", host, err)
 		}

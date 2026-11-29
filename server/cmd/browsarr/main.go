@@ -1,4 +1,4 @@
-// relay is the Browsarr relay: `relay serve` runs it, the other commands talk to the running relay from inside
+// browsarr is the Browsarr container's one program: `browsarr serve` runs it, the other commands talk to the running one from inside
 // the container (docker exec -it browsarr /browsarr pair --name "my phone").
 package main
 
@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Namho-Kang/browsarr/relay/internal/server"
+	"github.com/Namho-Kang/browsarr/server/internal/server"
 )
 
 func main() {
@@ -38,22 +38,22 @@ func main() {
 	case "health":
 		health()
 	case "version":
-		fmt.Println(server.RelayVersion)
+		fmt.Println(server.Version)
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `Browsarr relay
+	fmt.Fprint(os.Stderr, `Browsarr
 
-  browsarr serve                              run the relay (the container's command)
+  browsarr serve                              run Browsarr (the container's command)
   browsarr pair --name <name> [--scope a,b]   show a pairing code for one new phone, then ask to confirm it
   browsarr devices                            list enrolled phones
   browsarr revoke <name|fingerprint>          end a phone's access at once
   browsarr scope <name> --set <a,b>           change what a phone may reach (192.168.0.0/24 or 192.168.0.10:8989)
   browsarr log [-n 50]                        last lines of the audit log
-  browsarr health                             exit 0 when the relay is running
+  browsarr health                             exit 0 when Browsarr is running
 `)
 	os.Exit(2)
 }
@@ -88,24 +88,24 @@ func serve() {
 		control.Close()
 	}()
 	go srv.ServeControl(ctx, control)
-	fmt.Printf("browsarr-relay %s listening on %s\nrelay key fingerprint %s\nscope %s\n",
-		server.RelayVersion, cfg.Listen, srv.Pin(), strings.Join(cfg.ScopeText, ", "))
+	fmt.Printf("Browsarr %s listening on %s\nkey fingerprint %s\nscope %s\n",
+		server.Version, cfg.Listen, srv.Pin(), strings.Join(cfg.ScopeText, ", "))
 	if err := srv.Serve(ctx, ln); err != nil {
 		die("stopped: %v", err)
 	}
 }
 
 func controlPath() string {
-	if p := os.Getenv("RELAY_CONTROL"); p != "" {
+	if p := os.Getenv("BROWSARR_CONTROL"); p != "" {
 		return p
 	}
-	return "/run/browsarr-relay/control.sock"
+	return "/run/browsarr/control.sock"
 }
 
 func dial() (net.Conn, *json.Encoder, *bufio.Reader) {
 	conn, err := net.DialTimeout("unix", controlPath(), 3*time.Second)
 	if err != nil {
-		die("the relay is not running here (%v)", err)
+		die("Browsarr is not running here (%v)", err)
 	}
 	return conn, json.NewEncoder(conn), bufio.NewReader(conn)
 }
@@ -113,11 +113,11 @@ func dial() (net.Conn, *json.Encoder, *bufio.Reader) {
 func read(in *bufio.Reader) server.ControlReply {
 	line, err := in.ReadBytes('\n')
 	if err != nil {
-		die("the relay closed the connection")
+		die("Browsarr closed the connection")
 	}
 	var reply server.ControlReply
 	if err := json.Unmarshal(line, &reply); err != nil {
-		die("unexpected answer from the relay")
+		die("unexpected answer from Browsarr")
 	}
 	if reply.Error != "" {
 		die("%s", reply.Error)
@@ -158,7 +158,7 @@ func short(fp string) string {
 func pair(args []string) {
 	fs := flag.NewFlagSet("pair", flag.ExitOnError)
 	name := fs.String("name", "", "a name for the phone, e.g. \"my phone\"")
-	scopeFlag := fs.String("scope", "", "what this phone may reach; empty = the relay's RELAY_SCOPE")
+	scopeFlag := fs.String("scope", "", "what this phone may reach; empty = the container's BROWSARR_SCOPE")
 	_ = fs.Parse(args)
 	if *name == "" {
 		die("give the phone a name: browsarr pair --name \"my phone\"")
@@ -169,8 +169,8 @@ func pair(args []string) {
 	offer := read(in)
 	fmt.Println()
 	printQR(offer.Pairing)
-	fmt.Printf("\nScan this in the Browsarr app (Settings > Relay), or paste this text there:\n\n%s\n\n", offer.Pairing)
-	fmt.Printf("This relay's key fingerprint: %s\nThe code works once and only until %s.\nWaiting for the phone...\n", short(offer.Pin), offer.Expires)
+	fmt.Printf("\nScan this in the Browsarr app (Settings > Browsarr), or paste this text there:\n\n%s\n\n", offer.Pairing)
+	fmt.Printf("This Browsarr container's key fingerprint: %s\nThe code works once and only until %s.\nWaiting for the phone...\n", short(offer.Pin), offer.Expires)
 	cand := read(in)
 	fmt.Printf("\nA phone presented the code. It calls itself %q (any phone can claim any name: go by the fingerprint).\nIts key fingerprint is:  %s\n", cand.Phone, short(cand.Candidate))
 	fmt.Printf("Check that the phone shows the same fingerprint. Enrol it as %q? [y/N] ", *name)
@@ -178,7 +178,7 @@ func pair(args []string) {
 	accept := strings.EqualFold(strings.TrimSpace(answer), "y") || strings.EqualFold(strings.TrimSpace(answer), "yes")
 	_ = out.Encode(server.ControlConfirm{Accept: accept})
 	done := read(in)
-	fmt.Printf("Enrolled %q. It may reach: %s\n", done.Device.Name, strings.Join(orDefault(done.Device.Scope, "the relay's scope"), ", "))
+	fmt.Printf("Enrolled %q. It may reach: %s\n", done.Device.Name, strings.Join(orDefault(done.Device.Scope, "the container's scope"), ", "))
 }
 
 func orDefault(list []string, fallback string) []string {

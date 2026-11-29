@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Namho-Kang/browsarr/relay/internal/proto"
-	"github.com/Namho-Kang/browsarr/relay/internal/store"
+	"github.com/Namho-Kang/browsarr/server/internal/proto"
+	"github.com/Namho-Kang/browsarr/server/internal/store"
 )
 
 type harness struct {
@@ -31,7 +31,7 @@ type harness struct {
 	echo net.Listener
 }
 
-// start runs a relay on a loopback port. Destinations inside the scope are routed to a local echo server, since
+// start runs a Server on a loopback port. Destinations inside the scope are routed to a local echo server, since
 // the policy (rightly) never lets a device reach loopback itself.
 func start(t *testing.T) *harness {
 	t.Helper()
@@ -40,7 +40,7 @@ func start(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	cfg, err := ConfigFromEnv(func(k string) string {
-		return map[string]string{"RELAY_SCOPE": "192.168.0.0/24", "RELAY_ENDPOINTS": "relay.example.org:8443", "RELAY_DATA": dir}[k]
+		return map[string]string{"BROWSARR_SCOPE": "192.168.0.0/24", "BROWSARR_ENDPOINTS": "home.example.org:8443", "BROWSARR_DATA": dir}[k]
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func (h *harness) enroll(name string) tls.Certificate {
 
 func codeOf(t *testing.T, payload string) []byte {
 	t.Helper()
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(payload, "browsarr-relay:"))
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(payload, "browsarr:"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,11 +399,11 @@ func TestScopeChangeHoldsAtOnce(t *testing.T) {
 func TestStartupFailsClosed(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	for name, m := range map[string]map[string]string{
-		"no scope":         {"RELAY_ENDPOINTS": "a.example.org:8443"},
-		"public scope":     {"RELAY_SCOPE": "0.0.0.0/0", "RELAY_ENDPOINTS": "a.example.org:8443"},
-		"too wide":         {"RELAY_SCOPE": "192.0.0.0/8", "RELAY_ENDPOINTS": "a.example.org:8443"},
-		"no endpoints":     {"RELAY_SCOPE": "192.168.0.0/24"},
-		"endpoint no port": {"RELAY_SCOPE": "192.168.0.0/24", "RELAY_ENDPOINTS": "a.example.org"},
+		"no scope":         {"BROWSARR_ENDPOINTS": "a.example.org:8443"},
+		"public scope":     {"BROWSARR_SCOPE": "0.0.0.0/0", "BROWSARR_ENDPOINTS": "a.example.org:8443"},
+		"too wide":         {"BROWSARR_SCOPE": "192.0.0.0/8", "BROWSARR_ENDPOINTS": "a.example.org:8443"},
+		"no endpoints":     {"BROWSARR_SCOPE": "192.168.0.0/24"},
+		"endpoint no port": {"BROWSARR_SCOPE": "192.168.0.0/24", "BROWSARR_ENDPOINTS": "a.example.org"},
 	} {
 		if _, err := ConfigFromEnv(env(m)); err == nil {
 			t.Errorf("%s: started", name)
@@ -411,16 +411,16 @@ func TestStartupFailsClosed(t *testing.T) {
 	}
 	dir := t.TempDir()
 	_ = os.Chmod(dir, 0o700)
-	cfg, _ := ConfigFromEnv(env(map[string]string{"RELAY_SCOPE": "192.168.0.0/24", "RELAY_ENDPOINTS": "a.example.org:8443", "RELAY_DATA": dir}))
+	cfg, _ := ConfigFromEnv(env(map[string]string{"BROWSARR_SCOPE": "192.168.0.0/24", "BROWSARR_ENDPOINTS": "a.example.org:8443", "BROWSARR_DATA": dir}))
 	if _, err := New(cfg); err != nil {
 		t.Fatal(err)
 	}
 	// a key other users can read, a world-writable directory and a damaged device list all stop the start
-	_ = os.Chmod(filepath.Join(dir, "relay.key"), 0o644)
+	_ = os.Chmod(filepath.Join(dir, "browsarr.key"), 0o644)
 	if _, err := New(cfg); err == nil {
 		t.Error("started with a readable key")
 	}
-	_ = os.Chmod(filepath.Join(dir, "relay.key"), 0o600)
+	_ = os.Chmod(filepath.Join(dir, "browsarr.key"), 0o600)
 	_ = os.Chmod(dir, 0o777)
 	if _, err := New(cfg); err == nil {
 		t.Error("started with a world-writable data directory")
@@ -492,7 +492,7 @@ func TestAuditLogHasNoSecrets(t *testing.T) {
 	}
 	log := string(raw)
 	var offerData PairingOffer
-	dec, _ := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(payload, "browsarr-relay:"))
+	dec, _ := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(payload, "browsarr:"))
 	_ = json.Unmarshal(dec, &offerData)
 	for _, secret := range []string{offerData.Code, payload, "hunter2", "secret-path", "PRIVATE KEY"} {
 		if strings.Contains(log, secret) {

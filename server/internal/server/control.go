@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Namho-Kang/browsarr/relay/internal/store"
+	"github.com/Namho-Kang/browsarr/server/internal/store"
 )
 
-// The control socket is how the CLI inside the container talks to the running relay. It is a unix socket in a
-// directory only the relay's user can enter; it is not reachable from the network.
+// The control socket is how the CLI inside the container talks to the running program. It is a unix socket in a
+// directory only the container's user can enter; it is not reachable from the network.
 
 type ControlRequest struct {
 	Cmd   string   `json:"cmd"` // pair | devices | revoke | scope | log | health
@@ -93,7 +93,7 @@ func (s *Server) control(ctx context.Context, conn net.Conn) {
 	fail := func(err error) { _ = out.Encode(ControlReply{Error: err.Error()}) }
 	switch req.Cmd {
 	case "health":
-		_ = out.Encode(ControlReply{OK: true, Version: RelayVersion, Pin: s.pin, Scope: s.cfg.ScopeText})
+		_ = out.Encode(ControlReply{OK: true, Version: Version, Pin: s.pin, Scope: s.cfg.ScopeText})
 	case "devices":
 		_ = out.Encode(ControlReply{OK: true, Devices: s.Devices(), Scope: s.cfg.ScopeText})
 	case "log":

@@ -1,0 +1,24 @@
+services:
+  browsarr:
+    image: ghcr.io/namho-kang/browsarr:0.1.2   # pin the digest (@sha256:...) once you have verified it
+    container_name: browsarr
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /run/browsarr:uid=65532,gid=65532,mode=0700
+    ports:
+      - "8443:8443"
+    environment:
+      # required: the private network paired phones may reach. Without it the container does not start.
+      BROWSARR_SCOPE: "192.168.0.0/24"
+      # required: how phones reach this container, public name first, then the address inside your network
+      BROWSARR_ENDPOINTS: "myhome.example.org:8443,192.168.0.5:8443"
+    volumes:
+      - ./data:/data   # must belong to uid 65532 and be mode 700: chown 65532:65532 data && chmod 700 data
+    healthcheck:
+      test: ["CMD", "/browsarr", "health"]
+      interval: 30s
+      timeout: 5s
