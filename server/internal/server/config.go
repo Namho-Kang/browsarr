@@ -26,6 +26,12 @@ type Config struct {
 	WSListen    string         // TCP address of the plain-HTTP listener the reverse proxy forwards to
 	WSEndpoints []WSEndpoint   // wss:// addresses put into the pairing QR
 	WSProxies   []netip.Prefix // when set, only these addresses may connect to WSListen
+
+	// The web page where the owner logs in and adds phones.
+	Web string // "on" (default): on the https port and through the reverse proxy; "lan": on the https port, from
+	// addresses inside the home network only; "off": no page at all (the terminal is the only way, as before 0.1.4)
+	AdminUser         string // optional: the account made at the first start, instead of on the page
+	AdminPasswordFile string // the file holding that account's password (a Docker secret)
 }
 
 // WSEndpoint is one address that leads to the container through a reverse proxy.
@@ -172,9 +178,8 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		if c.WSListen == c.Listen {
 			return c, errors.New("BROWSARR_WS_LISTEN must be another port than BROWSARR_LISTEN")
 		}
-		if len(c.WSEndpoints) == 0 {
-			return c, errors.New("BROWSARR_WS_LISTEN is set but BROWSARR_ENDPOINTS has no wss:// address. Add the name your reverse proxy serves, e.g. wss://browsarr.example.org")
-		}
+		// Without a wss:// address the listener is on but nothing is served there yet: the compose file can turn
+		// it on for everyone, and it starts to matter when the owner adds the name his reverse proxy serves.
 		// The proxy's own address: when it is given, nobody else may connect to the listener.
 		for _, part := range strings.Split(proxies, ",") {
 			part = strings.TrimSpace(part)
@@ -195,6 +200,21 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 			}
 			c.WSProxies = append(c.WSProxies, netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()).Masked())
 		}
+	}
+	switch c.Web = strings.ToLower(strings.TrimSpace(getenv("BROWSARR_WEB"))); c.Web {
+	case "":
+		c.Web = "on"
+	case "on", "lan", "off":
+	default:
+		return c, fmt.Errorf("BROWSARR_WEB: %q is not on, lan or off", c.Web)
+	}
+	c.AdminUser = getenv("BROWSARR_ADMIN_USER")
+	c.AdminPasswordFile = strings.TrimSpace(getenv("BROWSARR_ADMIN_PASSWORD_FILE"))
+	if (c.AdminUser == "") != (c.AdminPasswordFile == "") {
+		return c, errors.New("set BROWSARR_ADMIN_USER and BROWSARR_ADMIN_PASSWORD_FILE together, or neither")
+	}
+	if strings.TrimSpace(getenv("BROWSARR_ADMIN_PASSWORD")) != "" {
+		return c, errors.New("BROWSARR_ADMIN_PASSWORD is not read: a password in the environment shows in `docker inspect`. Put it in a file and set BROWSARR_ADMIN_PASSWORD_FILE to its path (a Docker secret)")
 	}
 	if v := getenv("BROWSARR_LOG_DAYS"); v != "" {
 		n, err := strconv.Atoi(v)

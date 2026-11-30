@@ -26,6 +26,9 @@ const (
 	StatusDenied      = 1
 	StatusUnreachable = 2
 	StatusBadRequest  = 3
+	// StatusExpired answers ENROLL when nobody answered in time or the offer was cancelled (0.1.4). Apps from
+	// before it treat every status but StatusOK as "not enrolled", which is right.
+	StatusExpired = 4
 
 	MaxPayload  = 512
 	CodeLen     = 16

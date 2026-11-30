@@ -17,7 +17,7 @@ import (
 // directory only the container's user can enter; it is not reachable from the network.
 
 type ControlRequest struct {
-	Cmd   string   `json:"cmd"` // pair | devices | revoke | scope | log | health
+	Cmd   string   `json:"cmd"` // pair | devices | revoke | scope | log | health | admin-reset
 	Name  string   `json:"name,omitempty"`
 	Scope []string `json:"scope,omitempty"`
 	Lines int      `json:"lines,omitempty"`
@@ -118,6 +118,12 @@ func (s *Server) control(ctx context.Context, conn net.Conn) {
 		_ = out.Encode(ControlReply{OK: true, Device: &dev})
 	case "pair":
 		s.controlPair(ctx, conn, in, out, req)
+	case "admin-reset":
+		if err := s.ResetAccount(); err != nil {
+			fail(err)
+			return
+		}
+		_ = out.Encode(ControlReply{OK: true, Devices: s.Devices(), Scope: s.cfg.ScopeText})
 	default:
 		fail(errors.New("unknown command"))
 	}

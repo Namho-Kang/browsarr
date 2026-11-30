@@ -1,0 +1,141 @@
+{
+ "about": "Pairing from the container's web page (0.1.4): the link \"Connect this phone\" is the pairing text itself (browsarr:...), the ENROLL statuses, and how the app makes the page's address from what the owner typed. The same file is server/internal/server/testdata/pairing-vectors.json in the container's repository.",
+ "status": {
+  "ok": 0,
+  "denied": 1,
+  "unreachable": 2,
+  "badRequest": 3,
+  "expired": 4
+ },
+ "links": [
+  {
+   "note": "at home only: the page was opened by its IP address",
+   "in": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": true,
+   "pin": "abababababababababababababababababababababababababababababababab",
+   "endpoints": [
+    "192.168.0.5:8443"
+   ],
+   "ws": [],
+   "homeOnly": true
+  },
+  {
+   "note": "a forwarded port and the address at home",
+   "in": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiaG9tZS5leGFtcGxlLm9yZzo4NDQzIiwiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": true,
+   "pin": "abababababababababababababababababababababababababababababababab",
+   "endpoints": [
+    "home.example.org:8443",
+    "192.168.0.5:8443"
+   ],
+   "ws": [],
+   "homeOnly": false
+  },
+  {
+   "note": "through Nginx Proxy Manager, plus the page's own address",
+   "in": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdLCJ3cyI6WyJ3c3M6Ly9icm93c2Fyci5leGFtcGxlLm9yZyJdfQ",
+   "valid": true,
+   "pin": "abababababababababababababababababababababababababababababababab",
+   "endpoints": [
+    "192.168.0.5:8443"
+   ],
+   "ws": [
+    "wss://browsarr.example.org"
+   ],
+   "homeOnly": false
+  },
+  {
+   "note": "a name without a dot is inside the home network",
+   "in": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsibmFzOjg0NDMiXX0",
+   "valid": true,
+   "pin": "abababababababababababababababababababababababababababababababab",
+   "endpoints": [
+    "nas:8443"
+   ],
+   "ws": [],
+   "homeOnly": true
+  },
+  {
+   "note": "no address at all",
+   "in": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOltdfQ",
+   "valid": false
+  },
+  {
+   "note": "a short code",
+   "in": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBQUFBQUFBQUFBIiwiZW5kcG9pbnRzIjpbIjE5Mi4xNjguMC41Ojg0NDMiXX0",
+   "valid": false
+  },
+  {
+   "note": "another version",
+   "in": "browsarr:eyJ2IjoyLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": false
+  },
+  {
+   "note": "not a pairing text",
+   "in": "browsarr:hello",
+   "valid": false
+  }
+ ],
+ "pages": [
+  {
+   "in": "192.168.0.5",
+   "url": "https://192.168.0.5:8443/"
+  },
+  {
+   "in": "192.168.0.5:18443",
+   "url": "https://192.168.0.5:18443/"
+  },
+  {
+   "in": " https://192.168.0.5:8443/ ",
+   "url": "https://192.168.0.5:8443/"
+  },
+  {
+   "in": "browsarr.example.org",
+   "url": "https://browsarr.example.org/"
+  },
+  {
+   "in": "Browsarr.Example.org:8443",
+   "url": "https://browsarr.example.org:8443/"
+  },
+  {
+   "in": "http://browsarr.example.org",
+   "url": "https://browsarr.example.org/"
+  },
+  {
+   "in": "[fd00::5]",
+   "url": "https://[fd00::5]:8443/"
+  },
+  {
+   "in": "[fd00::5]:9443",
+   "url": "https://[fd00::5]:9443/"
+  },
+  {
+   "in": "nas",
+   "url": "https://nas/"
+  },
+  {
+   "in": "",
+   "url": null
+  },
+  {
+   "in": "a b",
+   "url": null
+  },
+  {
+   "in": "browsarr.example.org/admin",
+   "url": null
+  },
+  {
+   "in": "user@browsarr.example.org",
+   "url": null
+  },
+  {
+   "in": "javascript:alert(1)",
+   "url": null
+  },
+  {
+   "in": "host:99999",
+   "url": null
+  }
+ ]
+}

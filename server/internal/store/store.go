@@ -42,7 +42,7 @@ func CheckDir(dir string) error {
 	if info.Mode().Perm()&0o002 != 0 {
 		return fmt.Errorf("data directory %s is writable by everyone (chmod 700)", dir)
 	}
-	for _, name := range []string{"browsarr.key", "devices.json"} {
+	for _, name := range []string{"browsarr.key", "devices.json", "admin.json"} {
 		fi, err := os.Stat(filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -135,6 +135,9 @@ type Device struct {
 	LastSeen    time.Time `json:"last_seen"`
 	Scope       []string  `json:"scope"`
 	Revoked     bool      `json:"revoked"`
+	// Via says how the phone was added: "terminal" (browsarr pair) or "page" (the web page). Empty for phones
+	// added before 0.1.4, which were all added at the terminal.
+	Via string `json:"via,omitempty"`
 }
 
 // Devices is the device list. Only the server process writes it.
@@ -269,6 +272,28 @@ func (d *Devices) SetScope(ref string, scope []string) (Device, error) {
 	return *dev, nil
 }
 
+// Rename gives an active device another name; names stay unique among active devices.
+func (d *Devices) Rename(ref, name string) (Device, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	dev, err := d.find(ref)
+	if err != nil {
+		return Device{}, err
+	}
+	for _, other := range d.byFP {
+		if other != dev && !other.Revoked && strings.EqualFold(other.Name, name) {
+			return Device{}, fmt.Errorf("a device named %q exists already", name)
+		}
+	}
+	old := dev.Name
+	dev.Name = name
+	if err := d.save(); err != nil {
+		dev.Name = old
+		return Device{}, err
+	}
+	return *dev, nil
+}
+
 // Seen records a successful connection; it is kept in memory and written at most once a minute.
 func (d *Devices) Seen(fp string, now time.Time) {
 	d.mu.Lock()
@@ -303,14 +328,16 @@ const (
 )
 
 type Entry struct {
-	Time   time.Time `json:"time"`
-	Event  string    `json:"event"` // connect | deny | unreachable | enroll | revoke | scope | handshake_fail | bad_request | start
-	Device string    `json:"device,omitempty"`
-	Dest   string    `json:"dest,omitempty"`
-	Remote string    `json:"remote,omitempty"`
-	Bytes  int64     `json:"bytes,omitempty"`
-	Note   string    `json:"note,omitempty"`
-	Via    string    `json:"via,omitempty"` // "proxy": the connection came through the reverse proxy listener
+	Time time.Time `json:"time"`
+	// connect | deny | unreachable | enroll | enroll_refused | revoke | scope | rename | handshake_fail | bad_request | start |
+	// account_create | account_reset | login | login_fail | logout | password_change | offer
+	Event  string `json:"event"`
+	Device string `json:"device,omitempty"`
+	Dest   string `json:"dest,omitempty"`
+	Remote string `json:"remote,omitempty"`
+	Bytes  int64  `json:"bytes,omitempty"`
+	Note   string `json:"note,omitempty"`
+	Via    string `json:"via,omitempty"` // "proxy": the connection came through the reverse proxy listener
 }
 
 func OpenAudit(dir string, days int) *Audit {

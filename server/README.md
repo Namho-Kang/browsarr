@@ -4,7 +4,8 @@ A small container you run at home so the Browsarr phone app can open your self-h
 addresses (`http://192.168.0.10:8989`) from anywhere, without putting each app behind a reverse proxy.
 
 **Status: early.** The container runs, its security tests pass, and the Android app (0.1.8 and later) can pair with
-it and open apps through it. The iPhone app does the same in its tests on the iOS Simulator, but it is not
+it and open apps through it. Adding a phone from the container's web page (0.1.4) needs the app version that comes
+after 0.1.18; older apps still pair with the text from the page or the terminal. The iPhone app does the same in its tests on the iOS Simulator, but it is not
 distributed yet. Nobody outside the project has reviewed it. If you already use WireGuard or Tailscale, you do not need this.
 
 ## How it works
@@ -40,7 +41,9 @@ neither is in the proxy.
 - **The container's own surroundings are closed too.** Its own published address is never a destination (no loops),
   and the network it sits on itself (in Docker: the bridge network, whose gateway is the Docker host) is only
   reachable through a rule written for exactly that network or address, never through a wide scope.
-- **No admin page.** Phones are added and removed with commands inside the container.
+- **One web page, behind a login** (0.1.4). You add, rename and remove phones on it. It runs on the same port as
+  the phones (the TLS handshake tells a browser from the app), has one account, one small script of its own (it only reloads a waiting page), and can be limited to
+  your home network or turned off (`BROWSARR_WEB`). The commands inside the container all still work.
 - **One dependency** (`rsc.io/qr`, vendored, for the terminal QR code). The image is `FROM scratch` with one
   static binary: no shell, no libc. It runs as a non-root user with a read-only root filesystem and no
   capabilities.
@@ -67,6 +70,16 @@ neither is in the proxy.
 - Anyone who asks the proxy's name the right way learns that a Browsarr container is behind it (the WebSocket
   handshake is answered). Every other request gets an empty `404`; a path of your own choosing in the address
   (`wss://browsarr.example.org/some-words`) keeps passers-by from getting even the handshake answered.
+- The web page is a login form on the open port (and on your proxy name, if you set one up). Anyone who finds it
+  can try passwords: the container allows 5 wrong ones in a row and then one every 30 seconds per address, the
+  same for all public addresses together, and the same for everything through the proxy together. A long
+  password is what keeps it safe; there is no second factor. While someone keeps guessing through the proxy, you
+  may have to wait or log in at home by the address instead. See "The web page" below for everything it shows
+  before the login.
+- **The first person who opens the page makes the account.** Make it right after you start the container. If
+  you open the page and it asks you to log in although you never made an account, someone else made it: run
+  `docker exec -it browsarr /browsarr admin reset` and make it again (then check the phone list), or remove the
+  container and its `data` folder and start over.
 - Someone who floods the port can slow new connections down. Places in the handshake are limited, the longest
   waiting connection gives way to a new one, and failed handshakes slow an address down, but a large enough
   flood is a denial of service like against any open port. If an attacker shares your phone's public address
@@ -82,28 +95,91 @@ mkdir data && sudo chown 65532:65532 data && chmod 700 data
 docker compose up -d
 ```
 
-Forward one TCP port on your router to the container's 8443.
+`BROWSARR_ENDPOINTS` starts with this machine's address at home (`192.168.0.5:8443`). Add your own name when you
+have one: `myhome.example.org:8443` if your router forwards a port to 8443, or `wss://browsarr.example.org` if
+Nginx Proxy Manager is the way in (below). The phones learn these addresses when they are added.
 
-## Run it behind Nginx Proxy Manager
+## The web page and the account
 
-Use this when you already run Nginx Proxy Manager (NPM) and do not want to open another port on your router. You
-need a name that points to your home (`browsarr.example.org`), the same way your other proxy hosts have one.
+Open `https://192.168.0.5:8443` (this machine's address, port 8443) in a browser.
 
-The container side of this is in 0.1.3. The phone apps learn it in a coming version; until then the released
-app only uses the forwarded port.
+**The browser warns** that the connection is not private: the container made its own certificate, because no
+certificate authority knows your home address. To check that it is your container, compare the certificate's
+SHA-256 (the browser shows it under the warning's details) with the line `its SHA-256, as browsers show it` in
+the container's log (`docker logs browsarr`, or Portainer > Containers > browsarr > Logs). Through Nginx Proxy
+Manager there is no warning: the proxy's own certificate is used.
 
-**1. Start the container** on the Docker network your NPM container is on:
+**The first time, the page asks you to create the account**: a user name and a password of at least 10
+characters. There is one account. Once it exists, the page only ever shows the login. Do this right after you
+start the container: until then, whoever opens the page first makes the account.
 
-```sh
-mkdir browsarr && cd browsarr
-curl -fsSL -o compose.yml https://raw.githubusercontent.com/Namho-Kang/browsarr/main/server/compose.npm.yml
-mkdir data && sudo chown 65532:65532 data && chmod 700 data
-docker inspect nginx-proxy-manager --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}'   # NPM's network; use your NPM container's name
-# edit compose.yml: BROWSARR_SCOPE, BROWSARR_ENDPOINTS (wss://your-name) and the network name at the bottom, then:
-docker compose up -d
+If the page asks you to log in and you never made an account, someone else did. Start over in one of two ways:
+`docker exec -it browsarr /browsarr admin reset` removes the account (and ends every login) and lists the
+phones, so you can remove any you do not know with `browsarr revoke`; or remove the container and its `data`
+folder and install again, which also removes every phone and gives the container a new key.
+
+Forgot the password: `docker exec -it browsarr /browsarr admin reset`, then create the account again. Phones stay
+connected. The password can be changed on the page (that logs out every other browser).
+
+To make the account in the compose file instead of on the page, put the password in a file and give it to the
+container as a Docker secret:
+
+```yaml
+    environment:
+      BROWSARR_ADMIN_USER: "admin"
+      BROWSARR_ADMIN_PASSWORD_FILE: /run/secrets/browsarr_password
+    secrets: [browsarr_password]
+secrets:
+  browsarr_password:
+    file: ./browsarr_password.txt   # readable by uid 65532
 ```
 
-This file publishes no port at all: only NPM can reach the container.
+It is used only when there is no account yet. `BROWSARR_ADMIN_PASSWORD` (a password in the environment) is
+refused: it would show in `docker inspect`.
+
+## Add a phone
+
+1. In the phone's Browsarr app: Settings > Browsarr. Type the page's address there and press **Open in browser**
+   (or open the page any other way).
+2. Log in and press **Add a phone**.
+3. - On the phone itself: press **Connect this phone**. The app opens and shows the container's address and
+     fingerprint; press **Connect**.
+   - On a computer: in the app, press **Scan QR code** and scan the code on the page (or copy the text under
+     **Enter as text** into **Paste text**).
+4. The page now shows the phone's name and its key's fingerprint, and the app shows the same fingerprint.
+   If they match, press **Allow**.
+
+The code behind the button, the QR code and the text is the same: it works once and for ten minutes, and the
+phone is only added when you press Allow on the page. Up to three can be open at once.
+
+On the page: rename a phone, remove it (its open connections are cut at once and it cannot come back), see when
+it was last seen and what it may reach. What a phone may reach is changed at the terminal (`browsarr scope`).
+
+At the terminal, as before:
+
+```sh
+docker exec -it browsarr /browsarr pair --name "my phone"     # QR code and pairing text; then confirm the phone's fingerprint
+docker exec -it browsarr /browsarr devices
+docker exec -it browsarr /browsarr revoke "my phone"           # ends access at once, open connections too
+docker exec -it browsarr /browsarr scope "my phone" --set 192.168.0.10:8989,192.168.0.11:7878
+docker exec -it browsarr /browsarr log -n 100
+docker exec -it browsarr /browsarr admin reset                 # remove the web page's account
+```
+
+Once paired, every app you registered at a private address (`192.168…`, `10…`, `172.16…`, a name without a dot)
+is opened through your Browsarr container, at home and away. That way the other end is always your own container,
+never a stranger's device that happens to have the same address on some other network. If the container only
+knows its address at home, the app says so: it then works on your home Wi-Fi only, until you add a way in from
+outside (a forwarded port or Nginx Proxy Manager) and add the phone again.
+
+## Behind Nginx Proxy Manager
+
+Use this when you already run Nginx Proxy Manager (NPM) and do not want to open another port on your router. You
+need a name that points to your home (`browsarr.example.org`), the same way your other proxy hosts have one. The
+one proxy host serves both the web page and the phones' connections.
+
+**1.** In `compose.yml`, add the name to `BROWSARR_ENDPOINTS`: `"192.168.0.5:8443,wss://browsarr.example.org"`,
+then `docker compose up -d`.
 
 **2. Add the proxy host in NPM**: Hosts > Proxy Hosts > Add Proxy Host.
 
@@ -111,38 +187,74 @@ This file publishes no port at all: only NPM can reach the container.
 |---|---|---|
 | Details | Domain Names | `browsarr.example.org` |
 | Details | Scheme | `http` |
-| Details | Forward Hostname / IP | `browsarr` |
+| Details | Forward Hostname / IP | this machine's address, `192.168.0.5` (or `browsarr` with `compose.npm.yml`) |
 | Details | Forward Port | `8080` |
 | Details | **Websockets Support** | **on** |
 | Details | Cache Assets, Block Common Exploits | either |
-| Details | Access List | Publicly Accessible (a password in front would only keep the app out: the app proves itself with its key, inside) |
+| Details | Access List | Publicly Accessible (a password in front would only keep the app out: the app proves itself with its key, inside, and the page has its own login) |
 | SSL | SSL Certificate | "Request a new SSL Certificate" or one you have |
 | SSL | Force SSL | on |
 | SSL | HTTP/2 Support | either |
 | Advanced | | leave empty |
 
-**3. Check it.** Open `https://browsarr.example.org` in a browser. An empty page with error `404` is the container
-answering: all is well. `502 Bad Gateway` means NPM cannot reach the container (wrong network, name or port).
+**3. Check it.** Open `https://browsarr.example.org`: the Browsarr login (or "create the account") appears.
+`502 Bad Gateway` means NPM cannot reach the container (wrong address or port). Through the proxy the page lets
+nobody log in (or create the account) until the browser has opened a WebSocket through that same proxy host, so
+a proxy host with Websockets Support off shows only how to turn it on, instead of letting you in and failing
+later on the phone; this check needs JavaScript in the browser.
 
-**4. Pair a phone** as described under "Phones". The pairing code now holds `wss://browsarr.example.org`, and the
-app connects to that name. At home it uses the same name.
+**4. Add a phone** as above, from this page. The pairing code now holds `wss://browsarr.example.org`, and the app
+connects to that name, at home and away.
 
-Recommended: tell the container that only NPM may connect to that port. Find the network's address range with
-`docker network inspect <the network> --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'` and set
-`BROWSARR_WS_PROXY` to it (or to NPM's own address if you gave it a fixed one).
+The page through the proxy works only over https: its login cookie is marked `Secure`, so a browser does not keep
+it over plain http. Opening the 8080 port directly (`http://192.168.0.5:8080`) shows a note to use the https port
+instead. The container does not use what the proxy says about the visitor (`X-Forwarded-For`, `X-Real-IP`,
+`X-Forwarded-Proto`) for anything.
 
-Both ways at once: add `ports: ["8443:8443"]` and the `host:port` addresses to `BROWSARR_ENDPOINTS` next to the
-`wss://` one. The app tries what it has.
+`compose.npm.yml` is the same container with no port published at all, on NPM's Docker network (Forward
+Hostname `browsarr`). With it, `BROWSARR_WS_PROXY` set to that network's range (`docker network inspect <the
+network> --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`) makes sure nothing but NPM can connect to the port.
 
 NPM closes a connection nothing has moved through for 90 seconds. The container sends a WebSocket ping every 25
-seconds, so a quiet connection, or a phone waiting for your `y` at pairing, stays open. Other reverse proxies that
+seconds, so a quiet connection, or a phone waiting for your Allow, stays open. Other reverse proxies that
 forward WebSockets (Caddy, Traefik, a Cloudflare tunnel) should work the same way; only NPM has been tested.
+
+## The web page: what it shows and to whom
+
+Before the login, to anyone who reaches it: the login form (or, before the account exists, the form to create
+it), the Browsarr name and mark, its style sheet and its one script, and short error pages. Through the proxy,
+before that: a page that checks for WebSockets, and the answer to that check (a WebSocket that is opened and
+closed at once, only for a browser that got its id from that page, from the page's own origin). Not the version, not the phones, not the
+addresses, not whether a user name exists ("the user name or password is wrong" either way, and the check takes
+the same time). The https port's certificate (the container's own, naming nobody) was visible before 0.1.4 too.
+
+After the login: the phones (name, fingerprint, dates, what they may reach), the container's version,
+fingerprint and the addresses phones use, and the pairing codes you open.
+
+How it is built: Go's standard `net/http` with explicit time and size limits (request head 8 KiB, form 8 KiB, 5 s
+for the head, 15 s for the request, at most 32 page connections at once), pages made with `html/template`, one
+script of 10 lines that reloads a page while it waits for a phone (everything works without it), `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';
+form-action 'self'; frame-ancestors 'none'; base-uri 'none'`, `X-Frame-Options: DENY`, `nosniff`,
+`Referrer-Policy: same-origin` (with `no-referrer` browsers send `Origin: null` with the page's own forms), `Cache-Control: no-store`. The login cookie is `__Host-browsarr`: `Secure`,
+`HttpOnly`, `SameSite=Strict`, a random 256-bit id kept on the server, ending after 30 minutes without use, 12
+hours at most, at logout, at a password change and at a restart. Every form carries a token of its session and
+is refused when the browser says it came from another site (`Origin`, `Sec-Fetch-Site`). The page answers only to
+an IP address or a name in `BROWSARR_ENDPOINTS` (a page elsewhere that points its own name at your address gets
+nothing). The password is kept as PBKDF2-HMAC-SHA256, 600,000 rounds, random salt; at most two are checked at
+once. The audit log records logins, failed logins, account creation (with the address it came from), password
+changes, phones added, renamed and removed; never a password, user name typed at a failed login, cookie or code.
+
+| `BROWSARR_WEB` | |
+|---|---|
+| `on` (default) | on the https port and through the proxy host |
+| `lan` | only on the https port and only from private addresses that are not Docker's own (Docker's port forwarding for IPv6, for the host itself and for rootless Docker makes connections look as if they came from the container's own network; those are refused). Better still: do not forward the port and do not add a proxy host. |
+| `off` | no page: a browser gets no answer, as before 0.1.4; phones are added at the terminal |
 
 The image is built by this repository's workflow (`.github/workflows/image.yml`) for amd64 and arm64 and
 signed without a key: the signature says which workflow run built it. To check it before you run it:
 
 ```sh
-cosign verify ghcr.io/namho-kang/browsarr:0.1.3 \
+cosign verify ghcr.io/namho-kang/browsarr:0.1.4 \
   --certificate-identity-regexp '^https://github.com/Namho-Kang/browsarr/\.github/workflows/image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -152,38 +264,20 @@ To build it yourself instead: `git clone` this repository and `docker build -t b
 | Setting | Meaning |
 |---|---|
 | `BROWSARR_SCOPE` (required) | What paired phones may reach: private networks (`192.168.0.0/24`) and/or single addresses with a port (`192.168.0.10:8989`), comma separated. Public address space is refused. |
-| `BROWSARR_ENDPOINTS` (required) | How phones reach the container, public name first: `myhome.example.org:8443,192.168.0.5:8443`. Behind a reverse proxy: `wss://browsarr.example.org` (a port and a path of letters, digits and `-_.~/` may follow: `wss://browsarr.example.org:8443/some-words`). |
-| `BROWSARR_WS_LISTEN` | Turns on the port for a reverse proxy, e.g. `:8080`. Not set: that port does not exist. Needs a `wss://` address in `BROWSARR_ENDPOINTS`, and the other way round. |
+| `BROWSARR_ENDPOINTS` (required) | How phones reach the container, comma separated: `192.168.0.5:8443`, `myhome.example.org:8443`, and behind a reverse proxy `wss://browsarr.example.org` (a port and a path of letters, digits and `-_.~/` may follow: `wss://browsarr.example.org:8443/some-words`). The web page answers to these names and to IP addresses. |
+| `BROWSARR_WS_LISTEN` | Turns on the port for a reverse proxy, e.g. `:8080`. It carries the web page and the phones' connections for the `wss://` names. |
 | `BROWSARR_WS_PROXY` | The reverse proxy's address or network (`172.18.0.3` or `172.18.0.0/16`, comma separated). When set, nothing else can connect to the `BROWSARR_WS_LISTEN` port. |
+| `BROWSARR_WEB` | `on` (default), `lan` or `off`: see above. |
+| `BROWSARR_ADMIN_USER`, `BROWSARR_ADMIN_PASSWORD_FILE` | Make the account at the first start instead of on the page (the password from a file). |
 | `BROWSARR_LOG_DAYS` | Days the audit log is kept (default 30). |
 
 Apps that run in Docker on the same machine as the container: use the machine's own address in your network
 (`192.168.0.5:8989`), not an address inside Docker. The Browsarr container's own Docker network is closed unless you add a rule
 written for it.
 
-## Phones
-
-```sh
-docker exec -it browsarr /browsarr pair --name "my phone"     # QR code and pairing text; then confirm the phone's fingerprint
-docker exec -it browsarr /browsarr devices
-docker exec -it browsarr /browsarr revoke "my phone"           # ends access at once, open connections too
-docker exec -it browsarr /browsarr scope "my phone" --set 192.168.0.10:8989,192.168.0.11:7878
-docker exec -it browsarr /browsarr log -n 100
-```
-
-In the app: Settings > Browsarr > scan the QR code (or paste the text under it) > Pair. The app shows the phone's key
-fingerprint; the terminal shows the same one and asks `[y/N]`.
-
-Once paired, every app you registered at a private address (`192.168…`, `10…`, `172.16…`, a name without a dot)
-is opened through your Browsarr container, at home and away. That way the other end is always your own container,
-never a stranger's device that happens to have the same address on some other network.
-
-A pairing code works once, for ten minutes, and the phone is only enrolled after you compare its key
-fingerprint with the one on your terminal and answer `y`.
-
 The audit log records time, device, destination, result and byte count, and `"via":"proxy"` for what came through
 the reverse proxy (the address in those lines is the proxy's; the visitor's address is in the proxy's own log). It never records request contents,
-paths, headers, codes or keys.
+paths, headers, codes, passwords or keys.
 
 ## Build and test
 
@@ -192,6 +286,7 @@ docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -race ./.
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzReadRequest -fuzztime 30s ./internal/proto
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzReadRequest -fuzztime 30s ./internal/ws
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzFrames -fuzztime 30s ./internal/ws
+docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzProxyHead -fuzztime 30s ./internal/server
 docker build -t browsarr:local .
 ```
 
@@ -211,6 +306,18 @@ For the way through a reverse proxy: `TestThroughAReverseProxyTheSameSessionRuns
 `TestTheProxyListenerIsOffUnlessAskedForAndNeverHalfOn`, `TestTheContainersOwnProxiedNameIsNeverADestination`,
 `TestThePairingTextCarriesBothKindsOfAddress`, `TestATunnelStillCarriesDataAfterTheRequestTimeHasPassed`, and in `internal/ws`: `TestMalformedRequestsAreRefused`,
 `TestFramesThatBreakTheRulesEndTheConnection`, `FuzzReadRequest`, `FuzzFrames`.
+
+For the web page (0.1.4): `TestABrowserGetsThePageOnTheHTTPSPortAndIsNeverAskedForACertificate`,
+`TestWithThePageOffABrowserGetsNoHandshake`, `TestTheFirstVisitorCreatesTheAccountAndAfterThatOnlyTheLoginIsShown`,
+`TestTheAccountCanBeSetInTheComposeFileWithThePasswordInAFile`, `TestLoginsAreLimitedAndComeBackByThemselves`,
+`TestSessions`, `TestAFormFromAnotherSiteIsRefused`, `TestOnlyKnownHostNamesAreServed`,
+`TestEveryAnswerCarriesTheSecurityHeaders`, `TestAPhoneIsAddedOnThePageAfterTheOwnerComparesItsFingerprint`,
+`TestARefusedExpiredCancelledOrAbandonedRequestEnrolsNothing`, `TestThePageKeepsAtMostThreeOffersOpen`,
+`TestThePageAndThePhonesShareTheProxyHost`, `TestWithThePageOnlyAtHomeTheProxyDoesNotServeIt`,
+`TestAnAccountResetEndsSessionsAndKeepsPhones`, `TestNothingSecretReachesTheAuditLog`, `TestPairingVectors`,
+`TestThroughAProxyThePageWantsAWebSocketFirst`, `TestALoginFormSentWithAStillValidSessionLogsIn`,
+`TestABrowserThatRefusesTheCertificateDoesNotSlowItsAddressDown`,
+`FuzzProxyHead`.
 
 `test/refclient` is a phone for the command line that speaks both ways in (it is not in the image):
 `go run ./test/refclient -dir ./phone pair < pairing-text`, then `... get http://192.168.0.10:8989/`.
@@ -234,7 +341,15 @@ hostile review yet. Found while testing it: up to 0.1.2 the time limit of the re
 everything the container wrote to the phone afterwards, so a tunnel that was still in use 5 seconds after it was
 opened lost its connection. Fixed in 0.1.3 (`TestATunnelStillCarriesDataAfterTheRequestTimeHasPassed`).
 
+2026-12-01: the web page (0.1.4) is new. It has its own tests (above) and was checked with a real browser engine
+and a real Nginx Proxy Manager, but it has not had a hostile review. Neither has the rest of 0.1.4.
+
 ## Wire format
+
+The https port speaks to two kinds of client, told apart in the TLS handshake by ALPN: a client that offers
+`browsarr/1` (the app) gets exactly what it got before 0.1.4: TLS 1.3, a client certificate required, an unknown key
+refused inside the handshake. Any other client (a browser) gets the web page: TLS 1.2 or 1.3, `http/1.1`, no client
+certificate asked. With `BROWSARR_WEB=off` every client gets the app's handshake, as before.
 
 Inside TLS 1.3 (ALPN `browsarr/1`, client certificate required), one request per connection, big endian:
 
@@ -243,8 +358,13 @@ Inside TLS 1.3 (ALPN `browsarr/1`, client certificate required), one request per
 type 1 CONNECT : port(2) | host_len(1) | host            -> status(1), then the raw byte stream
 type 2 ENROLL  : code(16) | name_len(1) | name           -> status(1) after the owner answers
 type 3 STATUS  : -                                       -> status(1) | length(2) | JSON
-status: 0 ok, 1 refused, 2 unreachable, 3 bad request
+status: 0 ok, 1 refused, 2 unreachable, 3 bad request, 4 (ENROLL, 0.1.4) nobody answered in time or the offer
+was cancelled. An app from before 0.1.4 reads every status but 0 as "not enrolled".
 ```
+
+The pairing text (QR code, the text to paste, and the page's "Connect this phone" link, which is the same
+string) is `browsarr:` + base64url(JSON) `{"v":1,"pin":"<64 hex>","code":"<base64url, 16 bytes>","endpoints":[...],"ws":[...]}`.
+When the page was opened by an IP address on the https port, that address is added to `endpoints`.
 
 Through a reverse proxy the same TLS 1.3 session runs as the payload of a WebSocket (RFC 6455) that the proxy
 forwards to `BROWSARR_WS_LISTEN` as plain HTTP:
@@ -253,7 +373,8 @@ forwards to `BROWSARR_WS_LISTEN` as plain HTTP:
 GET <path of the wss:// address> HTTP/1.1, Upgrade: websocket, Sec-WebSocket-Version: 13,
 Sec-WebSocket-Protocol: browsarr.v1, no Origin            -> 101, Sec-WebSocket-Protocol: browsarr.v1
 then binary frames in both directions; their payloads, in order, are the bytes of the TLS session above
-any other well-formed request -> an empty 404; anything malformed -> the connection is closed without an answer
+any other well-formed request -> an empty 404 (with BROWSARR_WEB=on: the web page instead, for requests without
+an Upgrade header); anything malformed -> the connection is closed without an answer
 limits before the phone is authenticated: request head 8192 bytes (one line 4096, 64 header lines), 3 s for the
 request and 3 s for the TLS handshake, frame payload 1 MiB, no extensions, no text frames, client frames masked
 the container sends a ping every 25 s and frames of at most 16384 bytes
