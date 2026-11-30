@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	Version = "0.1.2"
+	Version = "0.1.3"
 
 	handshakeTimeout  = 3 * time.Second
 	requestTimeout    = 5 * time.Second
@@ -34,6 +34,10 @@ const (
 	idleTimeout       = 5 * time.Minute
 	maxPreAuth        = 256 // peers in the handshake at once
 	maxPreAuthPerAddr = 4   // of those, from one address
+	// of those, connections that came through a reverse proxy. They all come from the proxy's address, so they
+	// share places, and however many arrive they cannot take the places of the plain port.
+	maxPreAuthShared  = 64
+	wsPingInterval    = 25 * time.Second
 	maxStreamsPerDev  = 64
 	pairingWindow     = 10 * time.Minute
 	maxPairingMisses  = 5
@@ -52,6 +56,9 @@ type Server struct {
 	// dial opens the connection to the destination the policy allowed. Tests replace it.
 	dial   func(ctx context.Context, dest netip.AddrPort) (net.Conn, error)
 	clock  atomic.Pointer[func() time.Time]
+	tls    *tls.Config
+	keep   sync.Once      // housekeeping runs once, whichever listener starts first
+	ping   time.Duration  // between two pings on a connection that came through a reverse proxy
 	active sync.WaitGroup // connections being handled
 
 	preAuth map[net.Conn]preAuthEntry // connections that have not finished the handshake yet
@@ -66,8 +73,31 @@ type Server struct {
 }
 
 type preAuthEntry struct {
-	key   netip.Prefix
+	key   admitKey
 	start time.Time
+}
+
+// admitKey says whose place in the handshake a connection takes: an address's, or (shared) the common places
+// of all connections that came through a reverse proxy.
+type admitKey struct {
+	addr   netip.Prefix
+	shared bool
+}
+
+func keyOf(remote netip.Addr) admitKey {
+	if !remote.IsValid() {
+		return admitKey{}
+	}
+	return admitKey{addr: limitKey(remote)}
+}
+
+// session is what is known about a connection before its TLS handshake.
+type session struct {
+	remote netip.Addr // the address the connection came from; for the proxy listener, the proxy's
+	// counted says whether failures are held against remote. Never for the proxy: its failures are
+	// everybody's, and holding them against its address would let one stranger lock every phone out.
+	counted bool
+	via     string // "" for the plain port, "proxy" for the reverse proxy listener
 }
 
 type pairing struct {
@@ -109,16 +139,27 @@ func New(cfg Config) (*Server, error) {
 		streams: map[string]map[net.Conn]struct{}{},
 	}
 	// the container's own published addresses are never destinations: that would loop back into the container
-	s.policy.EndpointNames = map[string]uint16{}
+	s.policy.EndpointNames = map[string][]uint16{}
+	own := func(host string, port uint16) {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			s.policy.Endpoints = append(s.policy.Endpoints, netip.AddrPortFrom(addr.Unmap(), port))
+		} else {
+			host = strings.ToLower(host)
+			s.policy.EndpointNames[host] = append(s.policy.EndpointNames[host], port)
+		}
+	}
 	for _, e := range cfg.Endpoints {
-		if ap, err := netip.ParseAddrPort(e); err == nil {
-			s.policy.Endpoints = append(s.policy.Endpoints, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
-		} else if host, port, err := net.SplitHostPort(e); err == nil {
+		if host, port, err := net.SplitHostPort(e); err == nil {
 			if n, err := strconv.Atoi(port); err == nil {
-				s.policy.EndpointNames[strings.ToLower(host)] = uint16(n)
+				own(host, uint16(n))
 			}
 		}
 	}
+	for _, e := range cfg.WSEndpoints {
+		own(e.Host, e.Port)
+	}
+	s.ping = wsPingInterval
+	s.tls = s.tlsConfig()
 	clock := time.Now
 	s.clock.Store(&clock)
 	s.dial = func(ctx context.Context, dest netip.AddrPort) (net.Conn, error) {
@@ -210,11 +251,14 @@ func (s *Server) pairingOpen() bool {
 	return s.pairing != nil && s.now().Before(s.pairing.expires) && !s.pairing.pending
 }
 
-// Serve accepts connections until the listener is closed.
+// Serve accepts connections on the plain port until the listener is closed.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	cfg := s.tlsConfig()
-	go s.housekeeping(ctx, cfg)
 	s.audit.Write(store.Entry{Event: "start", Note: "version " + Version})
+	return s.accept(ctx, ln, s.handle)
+}
+
+func (s *Server) accept(ctx context.Context, ln net.Listener, handle func(context.Context, net.Conn)) error {
+	s.keep.Do(func() { go s.housekeeping(ctx, s.tls) })
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -230,7 +274,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		s.active.Add(1)
 		go func() {
 			defer s.active.Done()
-			s.handle(ctx, conn, cfg)
+			handle(ctx, conn)
 		}()
 	}
 }
@@ -263,53 +307,60 @@ func remoteAddr(conn net.Conn) netip.Addr {
 	return netip.Addr{}
 }
 
-func (s *Server) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
+// handle is a connection on the plain port.
+func (s *Server) handle(ctx context.Context, raw net.Conn) {
 	defer raw.Close()
 	remote := remoteAddr(raw)
 	if remote.IsValid() && s.limiter.Blocked(remote) {
 		return
 	}
-	if !s.admit(raw, remote) {
-		return
-	}
-	conn := tls.Server(raw, cfg)
+	s.admit(raw, keyOf(remote))
+	s.serve(ctx, raw, raw, session{remote: remote, counted: remote.IsValid()})
+}
+
+// serve runs the TLS handshake and the one request of a connection that has a place in the handshake table.
+// raw carries the TLS bytes; slot is the connection the place was given to (the same one on the plain port,
+// the TCP connection under the WebSocket on the reverse proxy listener).
+func (s *Server) serve(ctx context.Context, raw, slot net.Conn, from session) {
+	remote := from.remote
+	conn := tls.Server(raw, s.tls)
 	_ = raw.SetDeadline(s.now().Add(handshakeTimeout))
 	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	err := conn.HandshakeContext(hctx)
 	cancel()
-	evicted := !s.release(raw)
+	evicted := !s.release(slot)
 	if err != nil {
 		// a connection that was pushed out to make room is not held against its address: on an address the
 		// owner shares with others that would be a way to lock the owner out
 		if !evicted {
-			s.handshakeFailed(remote)
+			s.handshakeFailed(from)
 		}
 		return
 	}
 	fp, dev, err := s.identify(conn.ConnectionState())
 	if err != nil {
-		s.handshakeFailed(remote)
+		s.handshakeFailed(from)
 		return
 	}
 	_ = raw.SetDeadline(s.now().Add(requestTimeout))
 	req, err := proto.ReadRequest(conn)
 	if err != nil {
-		s.audit.Write(store.Entry{Event: "bad_request", Device: deviceName(dev), Remote: remote.String()})
+		s.audit.Write(store.Entry{Event: "bad_request", Device: deviceName(dev), Remote: remote.String(), Via: from.via})
 		return
 	}
 	if dev == nil {
 		// an unknown key gets exactly one thing: an enrolment attempt
 		if req.Type != proto.TypeEnroll {
-			s.handshakeFailed(remote)
+			s.handshakeFailed(from)
 			return
 		}
-		s.enroll(ctx, conn, raw, fp, req, remote)
+		s.enroll(ctx, conn, raw, fp, req, from)
 		return
 	}
 	s.devices.Seen(fp, s.now())
 	switch req.Type {
 	case proto.TypeConnect:
-		s.connect(ctx, conn, raw, fp, *dev, req, remote)
+		s.connect(ctx, conn, raw, fp, *dev, req, from)
 	case proto.TypeStatus:
 		body, _ := json.Marshal(map[string]any{"version": Version, "scope": s.scopeOf(*dev), "time": s.now().UTC().Format(time.RFC3339)})
 		out := make([]byte, 3, 3+len(body))
@@ -324,13 +375,20 @@ func (s *Server) handle(ctx context.Context, raw net.Conn, cfg *tls.Config) {
 // admit lets a new connection into the handshake. One address may hold only a few places, and when its places
 // (or all places) are taken, the connection that has waited longest gives way to the newcomer. A phone's
 // handshake takes a fraction of a second, so connections that just sit there cannot keep the owner out.
-func (s *Server) admit(conn net.Conn, remote netip.Addr) bool {
-	key := netip.Prefix{}
-	if remote.IsValid() {
-		key = limitKey(remote)
-	}
+func (s *Server) admit(conn net.Conn, key admitKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.makeRoom(key)
+	s.preAuth[conn] = preAuthEntry{key: key, start: s.now()}
+}
+
+// makeRoom closes the connection that has waited longest when the places of key, or all places, are taken.
+// Called with the lock held.
+func (s *Server) makeRoom(key admitKey) {
+	limit := maxPreAuthPerAddr
+	if key.shared {
+		limit = maxPreAuthShared
+	}
 	same := 0
 	var oldest, oldestSame net.Conn
 	var oldestStart, oldestSameStart time.Time
@@ -346,15 +404,13 @@ func (s *Server) admit(conn net.Conn, remote netip.Addr) bool {
 		}
 	}
 	// refusing the newcomer would let whoever shares the owner's address keep the owner out
-	if same >= maxPreAuthPerAddr && oldestSame != nil {
+	if same >= limit && oldestSame != nil {
 		delete(s.preAuth, oldestSame)
 		_ = oldestSame.Close()
 	} else if len(s.preAuth) >= maxPreAuth && oldest != nil {
 		delete(s.preAuth, oldest)
 		_ = oldest.Close()
 	}
-	s.preAuth[conn] = preAuthEntry{key: key, start: s.now()}
-	return true
 }
 
 // release takes a connection out of the handshake table and reports whether it was still in it.
@@ -375,9 +431,10 @@ func deviceName(dev *store.Device) string {
 
 // handshakeFailed counts the failure against the address. The audit log gets a bounded number of these per
 // minute so that a flood cannot fill the disk.
-func (s *Server) handshakeFailed(remote netip.Addr) {
+func (s *Server) handshakeFailed(from session) {
+	remote := from.remote
 	blocked := false
-	if remote.IsValid() {
+	if from.counted && remote.IsValid() {
 		blocked = s.limiter.Fail(remote)
 	}
 	s.mu.Lock()
@@ -393,7 +450,7 @@ func (s *Server) handshakeFailed(remote netip.Addr) {
 		if blocked {
 			note = "address blocked for a while"
 		}
-		s.audit.Write(store.Entry{Event: "handshake_fail", Remote: remote.String(), Note: note})
+		s.audit.Write(store.Entry{Event: "handshake_fail", Remote: remote.String(), Note: note, Via: from.via})
 	}
 }
 
@@ -419,11 +476,12 @@ func (s *Server) rulesOf(dev store.Device) []policy.Rule {
 	return rules
 }
 
-func (s *Server) connect(ctx context.Context, conn *tls.Conn, raw net.Conn, fp string, dev store.Device, req proto.Request, remote netip.Addr) {
+func (s *Server) connect(ctx context.Context, conn *tls.Conn, raw net.Conn, fp string, dev store.Device, req proto.Request, from session) {
+	remote := from.remote
 	destText := net.JoinHostPort(req.Host, itoa(req.Port))
 	if !s.track(fp, raw) {
 		_, _ = conn.Write([]byte{proto.StatusDenied})
-		s.audit.Write(store.Entry{Event: "deny", Device: dev.Name, Dest: destText, Note: "too many open connections"})
+		s.audit.Write(store.Entry{Event: "deny", Device: dev.Name, Dest: destText, Note: "too many open connections", Via: from.via})
 		return
 	}
 	defer s.untrack(fp, raw)
@@ -436,7 +494,7 @@ func (s *Server) connect(ctx context.Context, conn *tls.Conn, raw net.Conn, fp s
 			status, event = proto.StatusUnreachable, "unreachable"
 		}
 		_, _ = conn.Write([]byte{status})
-		s.audit.Write(store.Entry{Event: event, Device: dev.Name, Dest: destText, Remote: remote.String()})
+		s.audit.Write(store.Entry{Event: event, Device: dev.Name, Dest: destText, Remote: remote.String(), Via: from.via})
 		return
 	}
 	dctx, cancel := context.WithTimeout(ctx, dialTimeout)
@@ -444,7 +502,7 @@ func (s *Server) connect(ctx context.Context, conn *tls.Conn, raw net.Conn, fp s
 	cancel()
 	if err != nil {
 		_, _ = conn.Write([]byte{proto.StatusUnreachable})
-		s.audit.Write(store.Entry{Event: "unreachable", Device: dev.Name, Dest: destText})
+		s.audit.Write(store.Entry{Event: "unreachable", Device: dev.Name, Dest: destText, Via: from.via})
 		return
 	}
 	defer target.Close()
@@ -455,8 +513,12 @@ func (s *Server) connect(ctx context.Context, conn *tls.Conn, raw net.Conn, fp s
 	if _, err := conn.Write([]byte{proto.StatusOK}); err != nil {
 		return
 	}
+	// The time limit of the request ends here. Left in place it would also end every write to the phone a few
+	// seconds into the tunnel (and, through a reverse proxy, the pings that keep a quiet tunnel open). From now
+	// on pipe sets the limit: the idle time, before each read.
+	_ = raw.SetDeadline(time.Time{})
 	n := pipe(conn, raw, target)
-	s.audit.Write(store.Entry{Event: "connect", Device: dev.Name, Dest: destText, Bytes: n})
+	s.audit.Write(store.Entry{Event: "connect", Device: dev.Name, Dest: destText, Bytes: n, Via: from.via})
 }
 
 func itoa(port uint16) string {
@@ -589,6 +651,9 @@ type PairingOffer struct {
 	Pin       string   `json:"pin"`
 	Code      string   `json:"code"`
 	Endpoints []string `json:"endpoints"`
+	// WS are the addresses that lead through a reverse proxy ("wss://browsarr.example.org"). They have their
+	// own field so that an app from before they existed still reads the rest.
+	WS []string `json:"ws,omitempty"`
 }
 
 // OpenPairing starts a pairing window. Only one is open at a time; opening a new one cancels the old.
@@ -613,7 +678,15 @@ func (s *Server) OpenPairing(name string, scope []string) (payload string, offer
 	if previous != nil {
 		previous.once.Do(func() { close(previous.done) })
 	}
-	raw, _ := json.Marshal(PairingOffer{V: 1, Pin: s.pin, Code: base64.RawURLEncoding.EncodeToString(code), Endpoints: s.cfg.Endpoints})
+	endpoints := s.cfg.Endpoints
+	if endpoints == nil {
+		endpoints = []string{}
+	}
+	var viaProxy []string
+	for _, e := range s.cfg.WSEndpoints {
+		viaProxy = append(viaProxy, e.String())
+	}
+	raw, _ := json.Marshal(PairingOffer{V: 1, Pin: s.pin, Code: base64.RawURLEncoding.EncodeToString(code), Endpoints: endpoints, WS: viaProxy})
 	return "browsarr:" + base64.RawURLEncoding.EncodeToString(raw), p.offer, p.decision, p.expires, nil
 }
 
@@ -628,12 +701,13 @@ func (s *Server) ClosePairing() {
 	}
 }
 
-func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp string, req proto.Request, remote netip.Addr) {
+func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp string, req proto.Request, from session) {
+	remote := from.remote
 	s.mu.Lock()
 	p := s.pairing
 	if p == nil || !s.now().Before(p.expires) || p.pending {
 		s.mu.Unlock()
-		s.handshakeFailed(remote)
+		s.handshakeFailed(from)
 		return
 	}
 	if subtle.ConstantTimeCompare(req.Code, p.code) != 1 {
@@ -642,7 +716,7 @@ func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp st
 			s.pairing = nil
 		}
 		s.mu.Unlock()
-		s.handshakeFailed(remote)
+		s.handshakeFailed(from)
 		return
 	}
 	// the code is spent: whatever the owner answers, this window takes no second attempt
@@ -673,7 +747,7 @@ func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp st
 		_, _ = conn.Write([]byte{proto.StatusDenied})
 		return
 	}
-	s.audit.Write(store.Entry{Event: "enroll", Device: dev.Name, Remote: remote.String()})
+	s.audit.Write(store.Entry{Event: "enroll", Device: dev.Name, Remote: remote.String(), Via: from.via})
 	_, _ = conn.Write([]byte{proto.StatusOK})
 }
 

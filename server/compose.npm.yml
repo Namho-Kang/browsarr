@@ -1,0 +1,35 @@
+# Way 2: behind Nginx Proxy Manager (or another reverse proxy that forwards WebSockets). No port of this
+# container is published: only the proxy reaches it, over the Docker network they share. See README.md,
+# "Run it behind Nginx Proxy Manager", for the proxy host to add.
+services:
+  browsarr:
+    image: ghcr.io/namho-kang/browsarr:0.1.3   # pin the digest (@sha256:...) once you have verified it
+    container_name: browsarr
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /run/browsarr:uid=65532,gid=65532,mode=0700
+    networks: [proxy]
+    environment:
+      # required: the private network paired phones may reach. Without it the container does not start.
+      BROWSARR_SCOPE: "192.168.0.0/24"
+      # required: the name you give the proxy host, with wss:// in front
+      BROWSARR_ENDPOINTS: "wss://browsarr.example.org"
+      # turns on the port the proxy forwards to (Forward Port 8080 in Nginx Proxy Manager)
+      BROWSARR_WS_LISTEN: ":8080"
+      # recommended: the proxy's address or its Docker network's range; then nothing else can connect to that port
+      # BROWSARR_WS_PROXY: "172.18.0.0/16"
+    volumes:
+      - ./data:/data   # must belong to uid 65532 and be mode 700: chown 65532:65532 data && chmod 700 data
+    healthcheck:
+      test: ["CMD", "/browsarr", "health"]
+      interval: 30s
+      timeout: 5s
+
+networks:
+  proxy:
+    external: true
+    name: nginx-proxy-manager_default   # the Docker network your Nginx Proxy Manager container is on

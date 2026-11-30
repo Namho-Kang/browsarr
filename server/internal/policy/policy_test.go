@@ -138,7 +138,7 @@ func TestTheContainersOwnNetworkNeedsARuleWrittenForIt(t *testing.T) {
 func TestTheContainersOwnPublishedAddressIsNeverADestination(t *testing.T) {
 	p := Policy{
 		Endpoints:     []netip.AddrPort{netip.MustParseAddrPort("192.168.0.5:8443")},
-		EndpointNames: map[string]uint16{"myhome.example.org": 8443},
+		EndpointNames: map[string][]uint16{"myhome.example.org": {8443}},
 		Resolver:      fakeResolver{"myhome.example.org": {"192.168.0.5"}, "box.lan": {"192.168.0.5"}},
 	}
 	lan := scope(t, "192.168.0.0/24")

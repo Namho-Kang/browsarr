@@ -1,0 +1,259 @@
+{
+ "about": "Browsarr through a reverse proxy: the WebSocket layer under the unchanged TLS 1.3 session. See docs/container-design.md section 15. The pin and code in these examples are made up (all-zero code).",
+ "subprotocol": "browsarr.v1",
+ "handshake": {
+  "key": "dGhlIHNhbXBsZSBub25jZQ==",
+  "accept": "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+  "request": "GET / HTTP/1.1\r\nHost: browsarr.example.org\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: browsarr.v1\r\n\r\n",
+  "response": "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: browsarr.v1\r\n\r\n"
+ },
+ "notFound": "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+ "clientFrames": [
+  {
+   "name": "one binary frame, mask 37fa213d, payload 'Hello'",
+   "hex": "828537fa213d7f9f4d5158",
+   "stream": "48656c6c6f",
+   "error": false
+  },
+  {
+   "name": "mask 00000000 leaves the payload as it is",
+   "hex": "82850000000048656c6c6f",
+   "stream": "48656c6c6f",
+   "error": false
+  },
+  {
+   "name": "126 bytes use the 16-bit length",
+   "hex": "82fe007e37fa213d37fb233e33ff273a3ff32b363bf72f3227eb332e23ef372a2fe33b262be73f2217db031e13df071a1fd30b161bd70f1207cb130e03cf170a0fc31b060bc71f0277bb637e73bf677a7fb36b767bb76f7267ab736e63af776a6fa37b666ba77f62579b435e539f475a5f934b565b974f52478b534e438f574a4f835b464b87",
+   "stream": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d",
+   "error": false
+  },
+  {
+   "name": "a message in two pieces is the same stream",
+   "hex": "028337fa213d7f9f4d808237fa213d5b95",
+   "stream": "48656c6c6f",
+   "error": false
+  },
+  {
+   "name": "two frames, a ping between them",
+   "hex": "828337fa213d7f9f4d898037fa213d828237fa213d5b95",
+   "stream": "48656c6c6f",
+   "error": false
+  },
+  {
+   "name": "a pong is ignored",
+   "hex": "8a8037fa213d828537fa213d7f9f4d5158",
+   "stream": "48656c6c6f",
+   "error": false
+  },
+  {
+   "name": "close ends the stream; what follows is not read",
+   "hex": "828537fa213d7f9f4d5158888237fa213d3412828537fa213d7f9f4d5158",
+   "stream": "48656c6c6f",
+   "error": false
+  },
+  {
+   "name": "REFUSED: not masked",
+   "hex": "820548656c6c6f",
+   "stream": "",
+   "error": true
+  },
+  {
+   "name": "REFUSED: text frame",
+   "hex": "818537fa213d7f9f4d5158",
+   "stream": "",
+   "error": true
+  },
+  {
+   "name": "REFUSED: reserved bit 1 (compression)",
+   "hex": "c28537fa213d7f9f4d5158",
+   "stream": "",
+   "error": true
+  },
+  {
+   "name": "REFUSED: 16-bit length for 5 bytes",
+   "hex": "82fe000537fa213d7f9f4d5158",
+   "stream": "",
+   "error": true
+  },
+  {
+   "name": "REFUSED: continuation without a message",
+   "hex": "808537fa213d7f9f4d5158",
+   "stream": "",
+   "error": true
+  },
+  {
+   "name": "REFUSED: ping in pieces",
+   "hex": "098037fa213d",
+   "stream": "",
+   "error": true
+  }
+ ],
+ "serverFrames": [
+  {
+   "name": "binary frame with 'Hello' (never masked)",
+   "hex": "820548656c6c6f",
+   "stream": "48656c6c6f"
+  },
+  {
+   "name": "300 bytes: 16-bit length",
+   "hex": "827e012c000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "stream": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  },
+  {
+   "name": "ping without payload: answer with the pong below, masked",
+   "hex": "8900",
+   "stream": ""
+  }
+ ],
+ "clientPong": {
+  "name": "pong for an empty ping, mask 37fa213d",
+  "hex": "8a8037fa213d"
+ },
+ "limits": {
+  "requestHeadBytes": 8192,
+  "requestLineOrHeaderBytes": 4096,
+  "headerLines": 64,
+  "clientFramePayloadMax": 1048576,
+  "serverFramePayloadMax": 16384,
+  "controlPayloadMax": 125,
+  "pingEverySeconds": 25,
+  "handshakeSeconds": 3
+ },
+ "endpoints": [
+  {
+   "in": "wss://browsarr.example.org",
+   "host": "browsarr.example.org",
+   "port": 443,
+   "path": "/"
+  },
+  {
+   "in": "wss://browsarr.example.org:8443",
+   "host": "browsarr.example.org",
+   "port": 8443,
+   "path": "/"
+  },
+  {
+   "in": "wss://browsarr.example.org/in",
+   "host": "browsarr.example.org",
+   "port": 443,
+   "path": "/in"
+  },
+  {
+   "in": "wss://home.example.org:444/browsarr/x1",
+   "host": "home.example.org",
+   "port": 444,
+   "path": "/browsarr/x1"
+  },
+  {
+   "in": "wss://192.168.0.5:8443",
+   "host": "192.168.0.5",
+   "port": 8443,
+   "path": "/"
+  },
+  {
+   "in": "wss://[fd00::5]",
+   "host": "fd00::5",
+   "port": 443,
+   "path": "/"
+  },
+  {
+   "in": "wss://[fd00::5]:8443/in",
+   "host": "fd00::5",
+   "port": 8443,
+   "path": "/in"
+  },
+  {
+   "in": "ws://browsarr.example.org",
+   "host": null
+  },
+  {
+   "in": "https://browsarr.example.org",
+   "host": null
+  },
+  {
+   "in": "wss://",
+   "host": null
+  },
+  {
+   "in": "wss://user@browsarr.example.org",
+   "host": null
+  },
+  {
+   "in": "wss://browsarr.example.org/in?x=1",
+   "host": null
+  },
+  {
+   "in": "wss://browsarr.example.org/in#x",
+   "host": null
+  },
+  {
+   "in": "wss://browsarr.example.org:0",
+   "host": null
+  },
+  {
+   "in": "wss://browsarr.example.org:99999",
+   "host": null
+  },
+  {
+   "in": "wss://browsarr.example.org/a b",
+   "host": null
+  },
+  {
+   "in": "wss://browsarr.example.org/%2e",
+   "host": null
+  },
+  {
+   "in": "browsarr.example.org:8443",
+   "host": null
+  }
+ ],
+ "pairingTexts": [
+  {
+   "name": "both ways",
+   "text": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUEiLCJlbmRwb2ludHMiOlsibXlob21lLmV4YW1wbGUub3JnOjg0NDMiLCIxOTIuMTY4LjAuNTo4NDQzIl0sIndzIjpbIndzczovL2Jyb3dzYXJyLmV4YW1wbGUub3JnIl19",
+   "endpoints": [
+    "myhome.example.org:8443",
+    "192.168.0.5:8443"
+   ],
+   "ws": [
+    "wss://browsarr.example.org"
+   ],
+   "valid": true
+  },
+  {
+   "name": "only through a reverse proxy",
+   "text": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUEiLCJlbmRwb2ludHMiOltdLCJ3cyI6WyJ3c3M6Ly9icm93c2Fyci5leGFtcGxlLm9yZy9pbiJdfQ",
+   "endpoints": [],
+   "ws": [
+    "wss://browsarr.example.org/in"
+   ],
+   "valid": true
+  },
+  {
+   "name": "a text from before 0.1.3",
+   "text": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUEiLCJlbmRwb2ludHMiOlsibXlob21lLmV4YW1wbGUub3JnOjg0NDMiXX0",
+   "endpoints": [
+    "myhome.example.org:8443"
+   ],
+   "ws": [],
+   "valid": true
+  },
+  {
+   "name": "no address at all",
+   "text": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUEiLCJlbmRwb2ludHMiOltdfQ",
+   "endpoints": [],
+   "ws": [],
+   "valid": false
+  },
+  {
+   "name": "a ws entry that is not wss://",
+   "text": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUEiLCJlbmRwb2ludHMiOlsibXlob21lLmV4YW1wbGUub3JnOjg0NDMiLCIxOTIuMTY4LjAuNTo4NDQzIl0sIndzIjpbIndzOi8vYnJvd3NhcnIuZXhhbXBsZS5vcmciXX0",
+   "endpoints": [
+    "myhome.example.org:8443",
+    "192.168.0.5:8443"
+   ],
+   "ws": [],
+   "valid": false
+  }
+ ]
+}
