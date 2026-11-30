@@ -82,14 +82,44 @@ func serve() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// the second way in, through a reverse proxy, exists only when it is configured
+	var proxied net.Listener
+	if cfg.WSListen != "" {
+		if proxied, err = net.Listen("tcp", cfg.WSListen); err != nil {
+			die("not starting: %v", err)
+		}
+	}
 	go func() {
 		<-ctx.Done()
 		ln.Close()
 		control.Close()
+		if proxied != nil {
+			proxied.Close()
+		}
 	}()
 	go srv.ServeControl(ctx, control)
 	fmt.Printf("Browsarr %s listening on %s\nkey fingerprint %s\nscope %s\n",
 		server.Version, cfg.Listen, srv.Pin(), strings.Join(cfg.ScopeText, ", "))
+	if proxied != nil {
+		var names []string
+		for _, e := range cfg.WSEndpoints {
+			names = append(names, e.String())
+		}
+		trust := "any address may connect to it (set BROWSARR_WS_PROXY to your reverse proxy's address to change that)"
+		if len(cfg.WSProxies) > 0 {
+			var list []string
+			for _, p := range cfg.WSProxies {
+				list = append(list, p.String())
+			}
+			trust = "only " + strings.Join(list, ", ") + " may connect to it"
+		}
+		fmt.Printf("also listening on %s for a reverse proxy serving %s\n%s\n", cfg.WSListen, strings.Join(names, ", "), trust)
+		go func() {
+			if err := srv.ServeWS(ctx, proxied); err != nil {
+				die("stopped: %v", err)
+			}
+		}()
+	}
 	if err := srv.Serve(ctx, ln); err != nil {
 		die("stopped: %v", err)
 	}

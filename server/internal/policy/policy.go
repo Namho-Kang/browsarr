@@ -98,8 +98,8 @@ type Policy struct {
 	Local func() []netip.Prefix
 	// Endpoints are the container's own published addresses. Connecting to them would loop back into the container.
 	Endpoints []netip.AddrPort
-	// EndpointNames are host names of the container's own published addresses, with their port.
-	EndpointNames map[string]uint16
+	// EndpointNames are host names of the container's own published addresses, with their ports.
+	EndpointNames map[string][]uint16
 }
 
 var (
@@ -109,8 +109,10 @@ var (
 
 // Decide returns the one address to connect to, or ErrDenied. scope is the device's scope.
 func (p Policy) Decide(ctx context.Context, scope []Rule, host string, port uint16) (netip.AddrPort, error) {
-	if p.EndpointNames[host] == port && port != 0 {
-		return netip.AddrPort{}, ErrDenied
+	for _, own := range p.EndpointNames[host] {
+		if own == port {
+			return netip.AddrPort{}, ErrDenied
+		}
 	}
 	var addrs []netip.Addr
 	if literal, err := netip.ParseAddr(host); err == nil {

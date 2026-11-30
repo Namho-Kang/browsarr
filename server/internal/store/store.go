@@ -310,6 +310,7 @@ type Entry struct {
 	Remote string    `json:"remote,omitempty"`
 	Bytes  int64     `json:"bytes,omitempty"`
 	Note   string    `json:"note,omitempty"`
+	Via    string    `json:"via,omitempty"` // "proxy": the connection came through the reverse proxy listener
 }
 
 func OpenAudit(dir string, days int) *Audit {
