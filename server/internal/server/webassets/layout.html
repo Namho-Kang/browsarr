@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}}">{{end}}
+<title>Browsarr</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+{{if or .Refresh .WSCheck}}<script src="/app.js" defer></script>{{end}}
+</head>
+<body>
+<header class="top">
+  <svg class="mark" viewBox="0 0 108 108" width="32" height="32" aria-hidden="true">
+    <rect class="mark-bg" width="108" height="108" rx="24"/>
+    <rect class="mark-ink" x="31" y="22" width="12" height="64" rx="6"/>
+    <circle class="mark-ring" cx="58" cy="64" r="20" fill="none" stroke-width="12"/>
+    <circle class="mark-dot" cx="58" cy="64" r="6"/>
+  </svg>
+  <span class="brand">Browsarr</span>
+  {{if .CSRF}}
+  <form class="top-out" method="post" action="/logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link" type="submit">{{.T.logout}}</button></form>
+  {{end}}
+</header>
+<main{{if .Refresh}} data-refresh="{{.Refresh}}"{{end}}{{if .WSCheck}} data-wscheck{{end}}>
+{{if eq .View "wsgate"}}
+  <h1>{{.T.ws_title}}</h1>
+  <p class="note" id="ws-checking">{{.T.ws_checking}}</p>
+  <div id="ws-failed" hidden>
+    <p class="note bad" role="alert">{{.T.ws_failed}}</p>
+    <a class="button primary wide" href="/">{{.T.ws_retry}}</a>
+  </div>
+  <noscript>
+    <p class="note bad">{{.T.ws_failed}}</p>
+    <p class="hint">{{.T.ws_noscript}}</p>
+  </noscript>
+{{else if eq .View "setup"}}
+  <h1>{{.T.setup_title}}</h1>
+  <p class="lead">{{.T.setup_lead}}</p>
+  {{if .Error}}<p class="note bad" role="alert">{{.Error}}</p>{{end}}
+  <form method="post" action="/setup" class="card form">
+    <label>{{.T.user}}<input name="user" value="{{.User}}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
+    <label>{{.T.password}}<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+    <label>{{.T.password_again}}<input name="password2" type="password" autocomplete="new-password" minlength="10" required></label>
+    <p class="hint">{{.T.password_hint}}</p>
+    <button type="submit" class="primary">{{.T.setup_button}}</button>
+  </form>
+
+{{else if eq .View "login"}}
+  <h1>{{.T.login_title}}</h1>
+  {{if .Error}}<p class="note bad" role="alert">{{.Error}}</p>{{end}}
+  <form method="post" action="/login" class="card form">
+    <label>{{.T.user}}<input name="user" value="{{.User}}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required></label>
+    <label>{{.T.password}}<input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit" class="primary">{{.T.login_button}}</button>
+  </form>
+  <p class="hint">{{.T.login_forgot}}</p>
+  <pre class="cmd">docker exec -it browsarr /browsarr admin reset</pre>
+
+{{else if eq .View "home"}}
+  {{if .Notice}}<p class="note good" role="status">{{.Notice}}</p>{{end}}
+  <form method="post" action="/add"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit" class="primary wide">{{.T.add_phone}}</button></form>
+  {{if .Offers}}
+  <h2>{{.T.open_offers}}</h2>
+  <ul class="list">
+  {{range .Offers}}
+    <li class="card row"><span>{{if eq .State "presented"}}{{$.T.offer_presented_short}}{{else}}{{$.T.offer_waiting_short}}{{end}}<br><small>{{.Left}}</small></span><a class="button" href="/offer?id={{.ID}}">{{$.T.open}}</a></li>
+  {{end}}
+  </ul>
+  {{end}}
+  <h2>{{.T.phones}}</h2>
+  {{if .Phones}}
+  <ul class="list">
+  {{range .Phones}}
+    <li class="card phone">
+      <div class="phone-head"><strong>{{.Name}}</strong><span class="mono small">{{.FPShort}}</span></div>
+      <dl class="facts">
+        <dt>{{$.T.added}}</dt><dd>{{.Added}} · {{.Via}}</dd>
+        <dt>{{$.T.last_seen}}</dt><dd>{{.Seen}}</dd>
+        <dt>{{$.T.may_reach}}</dt><dd class="mono small">{{.Scope}}</dd>
+      </dl>
+      <div class="actions">
+        <details class="rename"><summary class="button">{{$.T.rename}}</summary>
+          <form method="post" action="/phone/rename" class="inline">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="fp" value="{{.FP}}">
+            <input name="name" value="{{.Name}}" maxlength="64" required aria-label="{{$.T.new_name}}">
+            <button type="submit">{{$.T.save}}</button>
+          </form>
+        </details>
+        <a class="button danger" href="/phone/remove?fp={{.FP}}">{{$.T.remove}}</a>
+      </div>
+    </li>
+  {{end}}
+  </ul>
+  {{else}}
+  <p class="card empty">{{.T.no_phones}}</p>
+  {{end}}
+  <p class="hint">{{.T.scope_hint}}</p>
+
+  <h2>{{.T.this_container}}</h2>
+  <div class="card">
+    <dl class="facts">
+      <dt>{{.T.version}}</dt><dd>{{.Version}}</dd>
+      <dt>{{.T.fingerprint}}</dt><dd class="mono">{{.PinShort}}</dd>
+      <dt>{{.T.addresses}}</dt><dd class="mono small">{{range .Endpoints}}{{.}}<br>{{end}}</dd>
+      <dt>{{.T.proxy_way}}</dt><dd>{{if .ProxyOn}}{{.T.on}}{{else}}{{.T.off}}{{end}}</dd>
+    </dl>
+    <details><summary>{{.T.certificate}}</summary><p class="hint">{{.T.certificate_hint}}</p><p class="mono small break">{{.CertSum}}</p></details>
+  </div>
+  <h2>{{.T.account}}</h2>
+  <div class="card row"><span>{{.User}}</span><a class="button" href="/password">{{.T.change_password}}</a></div>
+
+{{else if eq .View "offer"}}
+  {{with .Offer}}
+  {{if eq .State "waiting"}}
+    <h1>{{$.T.offer_title}}</h1>
+    <p class="lead">{{$.T.offer_lead}}</p>
+    <a class="button primary wide applink" href="{{.LinkURL}}">{{$.T.offer_this_phone}}</a>
+    <p class="hint">{{$.T.offer_this_phone_hint}}</p>
+    <div class="card qr-card">
+      <img class="qr" src="/offer/qr?id={{.ID}}" alt="{{$.T.offer_qr_alt}}" width="300" height="300">
+      <p>{{$.T.offer_scan}}</p>
+    </div>
+    <details class="card"><summary>{{$.T.offer_text}}</summary>
+      <p class="hint">{{$.T.offer_text_hint}}</p>
+      <textarea class="mono" readonly rows="5" aria-label="{{$.T.offer_text}}">{{.Text}}</textarea>
+    </details>
+    <p class="hint">{{.Left}} · {{$.T.offer_once}}</p>
+    <a class="button wide" href="/offer?id={{.ID}}">{{$.T.offer_look_again}}</a>
+    <form method="post" action="/offer/answer"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button name="answer" value="cancel" type="submit" class="wide">{{$.T.cancel}}</button></form>
+  {{else if eq .State "presented"}}
+    <h1>{{$.T.offer_presented}}</h1>
+    <div class="card">
+      <dl class="facts"><dt>{{$.T.phone_name}}</dt><dd>{{.Phone}}</dd></dl>
+      <p class="label">{{$.T.phone_fingerprint}}</p>
+      <p class="fp mono">{{.PhoneFPShort}}</p>
+    </div>
+    <p class="lead">{{$.T.offer_compare}}</p>
+    <form method="post" action="/offer/answer" class="two">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="fp" value="{{.PhoneFP}}">
+      <button name="answer" value="deny" type="submit" class="danger">{{$.T.deny}}</button>
+      <button name="answer" value="allow" type="submit" class="primary">{{$.T.allow}}</button>
+    </form>
+  {{else if eq .State "deciding"}}
+    <p class="note">{{$.T.offer_deciding}}</p>
+  {{else if eq .State "enrolled"}}
+    <p class="note good" role="status">{{printf $.T.offer_enrolled .Device}}</p>
+    <p class="lead">{{$.T.offer_enrolled_next}}</p>
+    <a class="button primary wide" href="/">{{$.T.to_phones}}</a>
+  {{else}}
+    <p class="note bad" role="alert">{{if eq .State "denied"}}{{$.T.offer_denied}}{{else}}{{$.T.offer_expired}}{{end}}</p>
+    <form method="post" action="/add"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="primary wide">{{$.T.add_again}}</button></form>
+    <p><a href="/">{{$.T.to_phones}}</a></p>
+  {{end}}
+  {{end}}
+
+{{else if eq .View "remove"}}
+  {{with .Phone}}
+  <h1>{{printf $.T.remove_title .Name}}</h1>
+  <p class="lead">{{$.T.remove_lead}}</p>
+  <form method="post" action="/phone/remove" class="two">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="fp" value="{{.FP}}">
+    <a class="button" href="/">{{$.T.cancel}}</a>
+    <button type="submit" class="danger">{{$.T.remove}}</button>
+  </form>
+  {{end}}
+
+{{else if eq .View "password"}}
+  <h1>{{.T.change_password}}</h1>
+  {{if .Error}}<p class="note bad" role="alert">{{.Error}}</p>{{end}}
+  <form method="post" action="/password" class="card form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>{{.T.current_password}}<input name="current" type="password" autocomplete="current-password" required></label>
+    <label>{{.T.new_password}}<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+    <label>{{.T.password_again}}<input name="password2" type="password" autocomplete="new-password" minlength="10" required></label>
+    <p class="hint">{{.T.password_change_hint}}</p>
+    <button type="submit" class="primary">{{.T.save}}</button>
+  </form>
+  <p><a href="/">{{.T.to_phones}}</a></p>
+
+{{else}}
+  <p class="note bad" role="alert">{{.Error}}</p>
+  {{if .Next}}<a class="button wide" href="{{.Next}}">{{.T.go_on}}</a>{{end}}
+{{end}}
+</main>
+</body>
+</html>

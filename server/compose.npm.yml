@@ -1,9 +1,9 @@
-# Way 2: behind Nginx Proxy Manager (or another reverse proxy that forwards WebSockets). No port of this
-# container is published: only the proxy reaches it, over the Docker network they share. See README.md,
-# "Run it behind Nginx Proxy Manager", for the proxy host to add.
+# For those who want no port published at all: only Nginx Proxy Manager reaches the container, over the Docker
+# network they share. The web page and the phones then both go through the proxy host. Most people use
+# compose.yml instead, which covers this case too. See README.md, "Behind Nginx Proxy Manager".
 services:
   browsarr:
-    image: ghcr.io/namho-kang/browsarr:0.1.3   # pin the digest (@sha256:...) once you have verified it
+    image: ghcr.io/namho-kang/browsarr:0.1.4   # pin the digest (@sha256:...) once you have verified it
     container_name: browsarr
     restart: unless-stopped
     user: "65532:65532"

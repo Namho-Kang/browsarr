@@ -37,6 +37,8 @@ func main() {
 		logTail(os.Args[2:])
 	case "health":
 		health()
+	case "admin":
+		admin(os.Args[2:])
 	case "version":
 		fmt.Println(server.Version)
 	default:
@@ -54,6 +56,8 @@ func usage() {
   browsarr scope <name> --set <a,b>           change what a phone may reach (192.168.0.0/24 or 192.168.0.10:8989)
   browsarr log [-n 50]                        last lines of the audit log
   browsarr health                             exit 0 when Browsarr is running
+  browsarr admin reset                        remove the web page's account (forgotten password); the page then
+                                              offers to create a new one. Phones stay connected.
 `)
 	os.Exit(2)
 }
@@ -98,8 +102,21 @@ func serve() {
 		}
 	}()
 	go srv.ServeControl(ctx, control)
+	if err := srv.StartWeb(ctx); err != nil {
+		die("not starting: %v", err)
+	}
 	fmt.Printf("Browsarr %s listening on %s\nkey fingerprint %s\nscope %s\n",
 		server.Version, cfg.Listen, srv.Pin(), strings.Join(cfg.ScopeText, ", "))
+	switch cfg.Web {
+	case "off":
+		fmt.Println("web page: off (BROWSARR_WEB=off); add phones with: browsarr pair --name \"my phone\"")
+	default:
+		fmt.Printf("web page: %s\n", strings.Join(srv.WebAddresses(), "  "))
+		if cfg.Web == "lan" {
+			fmt.Println("  only from addresses inside the home network (BROWSARR_WEB=lan)")
+		}
+		fmt.Printf("  its certificate is the container's own, so the browser warns. Its SHA-256, as browsers show it:\n  %s\n", srv.CertificateSum())
+	}
 	if proxied != nil {
 		var names []string
 		for _, e := range cfg.WSEndpoints {
@@ -113,7 +130,11 @@ func serve() {
 			}
 			trust = "only " + strings.Join(list, ", ") + " may connect to it"
 		}
-		fmt.Printf("also listening on %s for a reverse proxy serving %s\n%s\n", cfg.WSListen, strings.Join(names, ", "), trust)
+		serving := strings.Join(names, ", ")
+		if serving == "" {
+			serving = "no name yet (add wss://your-name to BROWSARR_ENDPOINTS)"
+		}
+		fmt.Printf("also listening on %s for a reverse proxy serving %s\n%s\n", cfg.WSListen, serving, trust)
 		go func() {
 			if err := srv.ServeWS(ctx, proxied); err != nil {
 				die("stopped: %v", err)
@@ -268,4 +289,27 @@ func logTail(args []string) {
 
 func health() {
 	ask(server.ControlRequest{Cmd: "health"})
+}
+
+func admin(args []string) {
+	if len(args) != 1 || args[0] != "reset" {
+		usage()
+	}
+	reply := ask(server.ControlRequest{Cmd: "admin-reset"})
+	fmt.Println("The web page's account is removed and every login on it has ended.")
+	fmt.Println("Open the page now and create the account again.")
+	var active []string
+	for _, d := range reply.Devices {
+		if !d.Revoked {
+			via := "at the terminal"
+			if d.Via == "page" {
+				via = "on the web page"
+			}
+			active = append(active, fmt.Sprintf("  %-24s %s  added %s %s", d.Name, short(d.Fingerprint), d.Created.Local().Format("2006-01-02"), via))
+		}
+	}
+	if len(active) > 0 {
+		fmt.Println("\nThese phones stay connected. Remove any you do not know: browsarr revoke <name>")
+		fmt.Println(strings.Join(active, "\n"))
+	}
 }

@@ -66,6 +66,13 @@ func startWS(t *testing.T, env map[string]string) (*harness, string) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	if all["BROWSARR_WEB"] != "" {
+		// the web page is on only when a test asks for it, so the tests from before it keep testing the same thing
+		if err := srv.StartWeb(ctx); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+	}
 	go srv.Serve(ctx, plain)
 	go srv.ServeWS(ctx, proxied)
 	t.Cleanup(func() {
@@ -665,7 +672,6 @@ func TestTheProxyListenerIsOffUnlessAskedForAndNeverHalfOn(t *testing.T) {
 	}
 	for name, m := range map[string]map[string]string{
 		"a wss address without the listener": with(map[string]string{"BROWSARR_ENDPOINTS": "a.example.org:8443,wss://b.example.org"}),
-		"the listener without a wss address": with(map[string]string{"BROWSARR_WS_LISTEN": ":8080"}),
 		"a proxy without the listener":       with(map[string]string{"BROWSARR_WS_PROXY": "172.18.0.3"}),
 		"the same port twice":                with(map[string]string{"BROWSARR_WS_LISTEN": ":8443", "BROWSARR_ENDPOINTS": "wss://b.example.org"}),
 		"a listener without a port":          with(map[string]string{"BROWSARR_WS_LISTEN": "8080", "BROWSARR_ENDPOINTS": "wss://b.example.org"}),
@@ -677,6 +683,11 @@ func TestTheProxyListenerIsOffUnlessAskedForAndNeverHalfOn(t *testing.T) {
 		if _, err := ConfigFromEnv(env(m)); err == nil {
 			t.Errorf("%s: started", name)
 		}
+	}
+	// since 0.1.4 the listener may be on before the proxy's name is known: one compose file turns it on for
+	// everyone, and nothing is served there until the name is added
+	if cfg, err := ConfigFromEnv(env(with(map[string]string{"BROWSARR_WS_LISTEN": ":8080"}))); err != nil || len(cfg.WSEndpoints) != 0 {
+		t.Errorf("the listener without a wss address: %v", err)
 	}
 	cfg, err = ConfigFromEnv(env(with(map[string]string{"BROWSARR_WS_LISTEN": ":8080", "BROWSARR_ENDPOINTS": "wss://B.Example.org", "BROWSARR_WS_PROXY": "172.18.0.3, 172.19.0.0/16"})))
 	if err != nil || len(cfg.Endpoints) != 0 || cfg.WSEndpoints[0].String() != "wss://b.example.org" || len(cfg.WSProxies) != 2 {

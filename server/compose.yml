@@ -1,8 +1,8 @@
-# Way 1: the router forwards one TCP port to this container.
-# Way 2, behind Nginx Proxy Manager without a forwarded port, is compose.npm.yml (see README.md).
+# Browsarr: one compose file for the common setups. Edit the two addresses under environment, then
+# `docker compose up -d` and open https://<this machine's address>:8443 in a browser (see README.md).
 services:
   browsarr:
-    image: ghcr.io/namho-kang/browsarr:0.1.3   # pin the digest (@sha256:...) once you have verified it
+    image: ghcr.io/namho-kang/browsarr:0.1.4   # pin the digest (@sha256:...) once you have verified it
     container_name: browsarr
     restart: unless-stopped
     user: "65532:65532"
@@ -12,12 +12,28 @@ services:
     tmpfs:
       - /run/browsarr:uid=65532,gid=65532,mode=0700
     ports:
+      # the web page (https://<this machine>:8443) and the phones. Forward this one on the router if phones
+      # should reach the container from outside without Nginx Proxy Manager.
       - "8443:8443"
+      # for Nginx Proxy Manager only (Forward Port 8080). Never forward it on the router. If 8080 is taken on
+      # this machine, write "8081:8080" and use Forward Port 8081.
+      - "8080:8080"
     environment:
       # required: the private network paired phones may reach. Without it the container does not start.
       BROWSARR_SCOPE: "192.168.0.0/24"
-      # required: how phones reach this container, public name first, then the address inside your network
-      BROWSARR_ENDPOINTS: "myhome.example.org:8443,192.168.0.5:8443"
+      # required: how phones reach this container. This machine's address at home first; then, if you have one,
+      # your name with the forwarded port (myhome.example.org:8443) or your Nginx Proxy Manager name
+      # (wss://browsarr.example.org). The web page also answers only to these names (and to IP addresses).
+      BROWSARR_ENDPOINTS: "192.168.0.5:8443"
+      # the port Nginx Proxy Manager forwards to; it carries the web page and the phones' connections
+      BROWSARR_WS_LISTEN: ":8080"
+      # the web page: on (default), lan (only from addresses at home, never through the proxy) or off (the
+      # terminal is the only way to add phones)
+      # BROWSARR_WEB: "on"
+      # optional: make the account here instead of on the page. The password is read from a file, never from
+      # the environment (it would show in `docker inspect`). See README.md, "The account".
+      # BROWSARR_ADMIN_USER: "admin"
+      # BROWSARR_ADMIN_PASSWORD_FILE: /run/secrets/browsarr_password
     volumes:
       - ./data:/data   # must belong to uid 65532 and be mode 700: chown 65532:65532 data && chmod 700 data
     healthcheck:

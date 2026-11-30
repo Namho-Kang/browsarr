@@ -1,10 +1,15 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
+	"errors"
 	"net"
 	"net/netip"
+	"regexp"
+	"time"
 
 	"github.com/Namho-Kang/browsarr/server/internal/ws"
 )
@@ -18,7 +23,12 @@ func (s *Server) ServeWS(ctx context.Context, ln net.Listener) error {
 }
 
 func (s *Server) handleWS(ctx context.Context, tcp net.Conn) {
-	defer tcp.Close()
+	handed := false
+	defer func() {
+		if !handed {
+			tcp.Close()
+		}
+	}()
 	peer := remoteAddr(tcp)
 	// when the owner said where the proxy is, nobody else gets to send this listener a single byte
 	if len(s.cfg.WSProxies) > 0 && !s.isProxy(peer) {
@@ -32,6 +42,29 @@ func (s *Server) handleWS(ctx context.Context, tcp net.Conn) {
 	s.admit(tcp, admitKey{shared: true})
 	_ = tcp.SetDeadline(s.now().Add(handshakeTimeout))
 	br := ws.NewReader(tcp)
+	if s.webOnProxy() {
+		// The same proxy host serves the web page: a request that asks for a WebSocket goes on as before, any
+		// other is handed to the page. Only the request head is looked at here, within the same limits.
+		br = bufio.NewReaderSize(tcp, ws.MaxHead)
+		upgrade, err := asksForUpgrade(br)
+		if err != nil {
+			s.release(tcp)
+			return
+		}
+		if !upgrade {
+			s.release(tcp)
+			_ = tcp.SetDeadline(time.Time{})
+			handed = true
+			s.web.take(&bufferedConn{Conn: tcp, r: br}, session{remote: peer, via: "proxy"})
+			return
+		}
+		// the page's check that the proxy passes WebSockets: answered and closed by the page, never the tunnel
+		if head, _ := br.Peek(br.Buffered()); bytes.HasPrefix(head, []byte("GET "+checkPath+" ")) {
+			s.web.passCheck(tcp, br)
+			s.release(tcp)
+			return
+		}
+	}
 	req, err := ws.ReadRequest(br)
 	if err == nil && !s.wsPath(req.Path) {
 		err = ws.ErrNotHandshake
@@ -73,3 +106,46 @@ func (s *Server) wsPath(path string) bool {
 	}
 	return ok == 1
 }
+
+var errHead = errors.New("malformed request head")
+
+// requestLine is a plain HTTP/1.x request line: a method of capital letters, an absolute path of visible ASCII.
+var requestLine = regexp.MustCompile(`^[A-Z]{1,16} /[!-~]* HTTP/1\.[01]$`)
+
+// asksForUpgrade waits for a whole request head (at most ws.MaxHead bytes) without consuming it and says whether
+// it has an Upgrade header line.
+func asksForUpgrade(br *bufio.Reader) (bool, error) {
+	n := 1
+	for {
+		head, err := br.Peek(n)
+		if i := bytes.Index(head, []byte("\r\n\r\n")); i >= 0 {
+			lines := bytes.Split(head[:i], []byte("\r\n"))
+			if !requestLine.Match(lines[0]) {
+				// not an HTTP request: no answer at all, as before the page existed
+				return false, errHead
+			}
+			for _, line := range lines[1:] {
+				name, _, ok := bytes.Cut(line, []byte(":"))
+				if ok && bytes.EqualFold(bytes.TrimSpace(name), []byte("upgrade")) {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		if err != nil || n >= ws.MaxHead {
+			return false, errHead
+		}
+		n = len(head) + 1
+		if b := br.Buffered(); b > n {
+			n = b
+		}
+	}
+}
+
+// bufferedConn is a connection whose first bytes were already read into r.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }

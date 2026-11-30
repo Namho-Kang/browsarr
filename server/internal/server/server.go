@@ -5,9 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/subtle"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -26,7 +24,7 @@ import (
 )
 
 const (
-	Version = "0.1.3"
+	Version = "0.1.4"
 
 	handshakeTimeout  = 3 * time.Second
 	requestTimeout    = 5 * time.Second
@@ -41,6 +39,7 @@ const (
 	maxStreamsPerDev  = 64
 	pairingWindow     = 10 * time.Minute
 	maxPairingMisses  = 5
+	maxPageOffers     = 3 // offers opened on the web page at once
 	ticketKeyLifetime = 30 * time.Minute
 )
 
@@ -56,17 +55,21 @@ type Server struct {
 	// dial opens the connection to the destination the policy allowed. Tests replace it.
 	dial   func(ctx context.Context, dest netip.AddrPort) (net.Conn, error)
 	clock  atomic.Pointer[func() time.Time]
-	tls    *tls.Config
+	tls    *tls.Config    // the app protocol: browsarr/1, a client certificate required
+	webTLS *tls.Config    // a browser: no client certificate asked, http/1.1
 	keep   sync.Once      // housekeeping runs once, whichever listener starts first
 	ping   time.Duration  // between two pings on a connection that came through a reverse proxy
 	active sync.WaitGroup // connections being handled
 
 	preAuth map[net.Conn]preAuthEntry // connections that have not finished the handshake yet
 
-	mu      sync.Mutex
-	streams map[string]map[net.Conn]struct{} // device fingerprint -> its open connections
-	pairing *pairing
-	failLog struct {
+	mu       sync.Mutex
+	streams  map[string]map[net.Conn]struct{} // device fingerprint -> its open connections
+	offers   map[string]*offer                // open and recently ended pairing offers, by id
+	misses   int                              // wrong pairing codes while offers were open
+	web      *webState                        // the web page; nil when it is off
+	accounts *store.Accounts
+	failLog  struct {
 		minute time.Time
 		count  int
 	}
@@ -100,24 +103,6 @@ type session struct {
 	via     string // "" for the plain port, "proxy" for the reverse proxy listener
 }
 
-type pairing struct {
-	code     []byte
-	name     string
-	scope    []string
-	expires  time.Time
-	misses   int
-	pending  bool
-	done     chan struct{} // closed when the window ends for any reason
-	once     sync.Once
-	offer    chan candidate // to the CLI: a phone presented the code
-	decision chan bool      // from the CLI: the owner's answer
-}
-
-type candidate struct {
-	Fingerprint string
-	PhoneName   string
-}
-
 func New(cfg Config) (*Server, error) {
 	if err := store.CheckDir(cfg.DataDir); err != nil {
 		return nil, err
@@ -137,6 +122,10 @@ func New(cfg Config) (*Server, error) {
 		limiter: newLimiter(),
 		preAuth: map[net.Conn]preAuthEntry{},
 		streams: map[string]map[net.Conn]struct{}{},
+		offers:  map[string]*offer{},
+	}
+	if s.accounts, err = store.OpenAccounts(cfg.DataDir); err != nil {
+		return nil, err
 	}
 	// the container's own published addresses are never destinations: that would loop back into the container
 	s.policy.EndpointNames = map[string][]uint16{}
@@ -160,12 +149,41 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.ping = wsPingInterval
 	s.tls = s.tlsConfig()
+	s.webTLS = &tls.Config{
+		Certificates:           []tls.Certificate{s.cert},
+		MinVersion:             tls.VersionTLS12,
+		NextProtos:             []string{"http/1.1"},
+		ClientAuth:             tls.NoClientCert,
+		SessionTicketsDisabled: true,
+	}
 	clock := time.Now
 	s.clock.Store(&clock)
 	s.dial = func(ctx context.Context, dest netip.AddrPort) (net.Conn, error) {
 		return (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", dest.String())
 	}
 	return s, nil
+}
+
+// frontFor is what a listener hands to tls.Server for one connection: the app's handshake or the page's, by what
+// the client offers. *web tells afterwards which one it was.
+func (s *Server) frontFor(web *bool) *tls.Config {
+	return &tls.Config{
+		// The app always offers browsarr/1 and gets exactly the handshake it got before 0.1.4. Everything else is
+		// a browser and gets the web page, never a request for a client certificate. With the page off, nothing
+		// changes from before 0.1.4: a browser fails the handshake.
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			for _, p := range hello.SupportedProtos {
+				if p == proto.ALPN {
+					return s.tls, nil
+				}
+			}
+			if s.webOn() {
+				*web = true
+				return s.webTLS, nil
+			}
+			return s.tls, nil
+		},
+	}
 }
 
 // localNetworks are the networks of the container's own interfaces, read each time they are needed.
@@ -239,16 +257,10 @@ func (s *Server) identify(cs tls.ConnectionState) (fp string, dev *store.Device,
 	if d, ok := s.devices.Active(fp); ok {
 		return fp, &d, nil
 	}
-	if s.pairingOpen() {
+	if s.offerOpen(fp) {
 		return fp, nil, nil
 	}
 	return "", nil, errRefused
-}
-
-func (s *Server) pairingOpen() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.pairing != nil && s.now().Before(s.pairing.expires) && !s.pairing.pending
 }
 
 // Serve accepts connections on the plain port until the listener is closed.
@@ -309,58 +321,82 @@ func remoteAddr(conn net.Conn) netip.Addr {
 
 // handle is a connection on the plain port.
 func (s *Server) handle(ctx context.Context, raw net.Conn) {
-	defer raw.Close()
 	remote := remoteAddr(raw)
 	if remote.IsValid() && s.limiter.Blocked(remote) {
+		raw.Close()
 		return
 	}
 	s.admit(raw, keyOf(remote))
-	s.serve(ctx, raw, raw, session{remote: remote, counted: remote.IsValid()})
+	if !s.serve(ctx, raw, raw, session{remote: remote, counted: remote.IsValid()}) {
+		raw.Close()
+	}
 }
 
 // serve runs the TLS handshake and the one request of a connection that has a place in the handshake table.
 // raw carries the TLS bytes; slot is the connection the place was given to (the same one on the plain port,
 // the TCP connection under the WebSocket on the reverse proxy listener).
-func (s *Server) serve(ctx context.Context, raw, slot net.Conn, from session) {
+// It reports whether the connection was handed to the web page, which then owns it.
+func (s *Server) serve(ctx context.Context, raw, slot net.Conn, from session) (handed bool) {
 	remote := from.remote
-	conn := tls.Server(raw, s.tls)
+	web := false
+	cfg := s.frontFor(&web)
+	if from.via != "" {
+		// inside a reverse proxy's WebSocket only the app protocol runs; the page has its own way through the proxy
+		cfg = s.tls
+	}
+	conn := tls.Server(raw, cfg)
 	_ = raw.SetDeadline(s.now().Add(handshakeTimeout))
 	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	err := conn.HandshakeContext(hctx)
 	cancel()
 	evicted := !s.release(slot)
 	if err != nil {
-		// a connection that was pushed out to make room is not held against its address: on an address the
-		// owner shares with others that would be a way to lock the owner out
-		if !evicted {
+		// A browser ends the handshake when it does not trust the container's own certificate, and opens spare
+		// connections it may drop: that is no reason to slow its address down (the app on it would wait too).
+		// A connection that was pushed out to make room is not held against its address either: on an address
+		// the owner shares with others that would be a way to lock the owner out.
+		if !evicted && !web {
 			s.handshakeFailed(from)
 		}
-		return
+		return false
+	}
+	if conn.ConnectionState().NegotiatedProtocol != proto.ALPN && from.via == "" && s.webOn() {
+		// a browser on the https port: the TLS session is handed to the web page
+		_ = raw.SetDeadline(time.Time{})
+		s.web.take(conn, from)
+		return true
 	}
 	fp, dev, err := s.identify(conn.ConnectionState())
 	if err != nil {
 		s.handshakeFailed(from)
-		return
+		return false
 	}
 	_ = raw.SetDeadline(s.now().Add(requestTimeout))
 	req, err := proto.ReadRequest(conn)
 	if err != nil {
 		s.audit.Write(store.Entry{Event: "bad_request", Device: deviceName(dev), Remote: remote.String(), Via: from.via})
-		return
+		return false
 	}
 	if dev == nil {
 		// an unknown key gets exactly one thing: an enrolment attempt
 		if req.Type != proto.TypeEnroll {
 			s.handshakeFailed(from)
-			return
+			return false
 		}
 		s.enroll(ctx, conn, raw, fp, req, from)
-		return
+		return false
 	}
 	s.devices.Seen(fp, s.now())
 	switch req.Type {
 	case proto.TypeConnect:
 		s.connect(ctx, conn, raw, fp, *dev, req, from)
+	case proto.TypeEnroll:
+		// a phone that lost its connection while it waited, asking again after it was let in
+		if s.enrolledBy(req.Code, fp) {
+			_, _ = conn.Write([]byte{proto.StatusOK})
+		} else {
+			_, _ = conn.Write([]byte{proto.StatusBadRequest})
+		}
 	case proto.TypeStatus:
 		body, _ := json.Marshal(map[string]any{"version": Version, "scope": s.scopeOf(*dev), "time": s.now().UTC().Format(time.RFC3339)})
 		out := make([]byte, 3, 3+len(body))
@@ -370,6 +406,7 @@ func (s *Server) serve(ctx context.Context, raw, slot net.Conn, from session) {
 	default:
 		_, _ = conn.Write([]byte{proto.StatusBadRequest})
 	}
+	return false
 }
 
 // admit lets a new connection into the handshake. One address may hold only a few places, and when its places
@@ -643,112 +680,6 @@ func joinScope(scope []string) string {
 		out += s
 	}
 	return out
-}
-
-// PairingOffer is what the owner's terminal shows as a QR code.
-type PairingOffer struct {
-	V         int      `json:"v"`
-	Pin       string   `json:"pin"`
-	Code      string   `json:"code"`
-	Endpoints []string `json:"endpoints"`
-	// WS are the addresses that lead through a reverse proxy ("wss://browsarr.example.org"). They have their
-	// own field so that an app from before they existed still reads the rest.
-	WS []string `json:"ws,omitempty"`
-}
-
-// OpenPairing starts a pairing window. Only one is open at a time; opening a new one cancels the old.
-func (s *Server) OpenPairing(name string, scope []string) (payload string, offer <-chan candidate, decide chan<- bool, expires time.Time, err error) {
-	for _, text := range scope {
-		if _, err := policy.ParseRule(text); err != nil {
-			return "", nil, nil, time.Time{}, err
-		}
-	}
-	code := make([]byte, proto.CodeLen)
-	if _, err := rand.Read(code); err != nil {
-		return "", nil, nil, time.Time{}, err
-	}
-	p := &pairing{
-		code: code, name: name, scope: scope, expires: s.now().Add(pairingWindow),
-		offer: make(chan candidate, 1), decision: make(chan bool, 1), done: make(chan struct{}),
-	}
-	s.mu.Lock()
-	previous := s.pairing
-	s.pairing = p
-	s.mu.Unlock()
-	if previous != nil {
-		previous.once.Do(func() { close(previous.done) })
-	}
-	endpoints := s.cfg.Endpoints
-	if endpoints == nil {
-		endpoints = []string{}
-	}
-	var viaProxy []string
-	for _, e := range s.cfg.WSEndpoints {
-		viaProxy = append(viaProxy, e.String())
-	}
-	raw, _ := json.Marshal(PairingOffer{V: 1, Pin: s.pin, Code: base64.RawURLEncoding.EncodeToString(code), Endpoints: endpoints, WS: viaProxy})
-	return "browsarr:" + base64.RawURLEncoding.EncodeToString(raw), p.offer, p.decision, p.expires, nil
-}
-
-// ClosePairing ends the window, used or not.
-func (s *Server) ClosePairing() {
-	s.mu.Lock()
-	p := s.pairing
-	s.pairing = nil
-	s.mu.Unlock()
-	if p != nil {
-		p.once.Do(func() { close(p.done) })
-	}
-}
-
-func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp string, req proto.Request, from session) {
-	remote := from.remote
-	s.mu.Lock()
-	p := s.pairing
-	if p == nil || !s.now().Before(p.expires) || p.pending {
-		s.mu.Unlock()
-		s.handshakeFailed(from)
-		return
-	}
-	if subtle.ConstantTimeCompare(req.Code, p.code) != 1 {
-		p.misses++
-		if p.misses >= maxPairingMisses {
-			s.pairing = nil
-		}
-		s.mu.Unlock()
-		s.handshakeFailed(from)
-		return
-	}
-	// the code is spent: whatever the owner answers, this window takes no second attempt
-	p.pending = true
-	s.mu.Unlock()
-
-	p.offer <- candidate{Fingerprint: fp, PhoneName: req.Name}
-	_ = raw.SetDeadline(p.expires)
-	accepted := false
-	select {
-	case accepted = <-p.decision:
-	case <-p.done: // the owner's terminal went away or opened another window: nobody is left to say yes
-	case <-time.After(time.Until(p.expires)):
-	case <-ctx.Done():
-	}
-	s.mu.Lock()
-	if s.pairing == p {
-		s.pairing = nil
-	}
-	s.mu.Unlock()
-	p.once.Do(func() { close(p.done) })
-	if !accepted {
-		_, _ = conn.Write([]byte{proto.StatusDenied})
-		return
-	}
-	dev := store.Device{Fingerprint: fp, Name: p.name, Created: s.now().UTC(), LastSeen: s.now().UTC(), Scope: p.scope}
-	if err := s.devices.Add(dev); err != nil {
-		_, _ = conn.Write([]byte{proto.StatusDenied})
-		return
-	}
-	s.audit.Write(store.Entry{Event: "enroll", Device: dev.Name, Remote: remote.String(), Via: from.via})
-	_, _ = conn.Write([]byte{proto.StatusOK})
 }
 
 // Devices and audit access for the control socket.
