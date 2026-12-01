@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	Version = "0.1.5"
+	Version = "0.1.6"
 
 	handshakeTimeout  = 3 * time.Second
 	requestTimeout    = 5 * time.Second
@@ -53,13 +53,16 @@ type Server struct {
 	policy  policy.Policy
 	limiter *limiter
 	// dial opens the connection to the destination the policy allowed. Tests replace it.
-	dial   func(ctx context.Context, dest netip.AddrPort) (net.Conn, error)
-	clock  atomic.Pointer[func() time.Time]
-	tls    *tls.Config    // the app protocol: browsarr/1, a client certificate required
-	webTLS *tls.Config    // a browser: no client certificate asked, http/1.1
-	keep   sync.Once      // housekeeping runs once, whichever listener starts first
-	ping   time.Duration  // between two pings on a connection that came through a reverse proxy
-	active sync.WaitGroup // connections being handled
+	dial func(ctx context.Context, dest netip.AddrPort) (net.Conn, error)
+	// probe is one connection attempt of the search of the network. Tests replace it.
+	probe    func(ctx context.Context, dest netip.AddrPort, timeout time.Duration) probeResult
+	searches *searchGate
+	clock    atomic.Pointer[func() time.Time]
+	tls      *tls.Config    // the app protocol: browsarr/1, a client certificate required
+	webTLS   *tls.Config    // a browser: no client certificate asked, http/1.1
+	keep     sync.Once      // housekeeping runs once, whichever listener starts first
+	ping     time.Duration  // between two pings on a connection that came through a reverse proxy
+	active   sync.WaitGroup // connections being handled
 
 	preAuth map[net.Conn]preAuthEntry // connections that have not finished the handshake yet
 
@@ -117,12 +120,14 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{
 		cfg: cfg, cert: cert, pin: pin, devices: devices,
-		audit:   store.OpenAudit(cfg.DataDir, cfg.LogDays),
-		policy:  policy.Policy{Resolver: net.DefaultResolver, Local: localNetworks},
-		limiter: newLimiter(),
-		preAuth: map[net.Conn]preAuthEntry{},
-		streams: map[string]map[net.Conn]struct{}{},
-		offers:  map[string]*offer{},
+		audit:    store.OpenAudit(cfg.DataDir, cfg.LogDays),
+		policy:   policy.Policy{Resolver: net.DefaultResolver, Local: localNetworks},
+		limiter:  newLimiter(),
+		probe:    probeTCP,
+		searches: newSearchGate(),
+		preAuth:  map[net.Conn]preAuthEntry{},
+		streams:  map[string]map[net.Conn]struct{}{},
+		offers:   map[string]*offer{},
 	}
 	if s.accounts, err = store.OpenAccounts(cfg.DataDir); err != nil {
 		return nil, err
@@ -397,8 +402,11 @@ func (s *Server) serve(ctx context.Context, raw, slot net.Conn, from session) (h
 		} else {
 			_, _ = conn.Write([]byte{proto.StatusBadRequest})
 		}
+	case proto.TypeSearch:
+		s.search(ctx, conn, raw, fp, *dev, req, from)
 	case proto.TypeStatus:
-		body, _ := json.Marshal(map[string]any{"version": Version, "scope": s.scopeOf(*dev), "time": s.now().UTC().Format(time.RFC3339)})
+		// "search": this container answers SEARCH (0.1.6); the number is the version of that answer
+		body, _ := json.Marshal(map[string]any{"version": Version, "scope": s.scopeOf(*dev), "time": s.now().UTC().Format(time.RFC3339), "search": 1})
 		out := make([]byte, 3, 3+len(body))
 		out[0] = proto.StatusOK
 		binary.BigEndian.PutUint16(out[1:3], uint16(len(body)))

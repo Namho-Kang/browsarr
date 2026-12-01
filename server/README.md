@@ -5,7 +5,7 @@ addresses (`http://192.168.0.10:8989`) from anywhere, without putting each app b
 
 **Status: early.** The container runs, its security tests pass, and the Android app (0.1.8 and later) can pair with
 it and open apps through it. Adding a phone from the container's web page needs app 0.1.19 or later for its
-button (0.1.20 or later for the button of container 0.1.5); older apps still pair with the text from the page or the terminal. The iPhone app does the same in its tests on the iOS Simulator, but it is not
+button (0.1.20 or later for the button of container 0.1.5); older apps still pair with the text from the page or the terminal. Finding the apps at home through the container (0.1.6) needs app 0.1.21 or later. The iPhone app does the same in its tests on the iOS Simulator, but it is not
 distributed yet. Nobody outside the project has reviewed it. If you already use WireGuard or Tailscale, you do not need this.
 
 ## How it works
@@ -185,6 +185,45 @@ never a stranger's device that happens to have the same address on some other ne
 knows its address at home, the app says so: it then works on your home Wi-Fi only, until you add a way in from
 outside (a forwarded port or Nginx Proxy Manager) and add the phone again.
 
+## Find the apps at home (0.1.6)
+
+In the app, **Find apps on my network** (and, on the Browsarr screen once connected, **Find apps at home and add
+them**) asks the container to look around your home network: the container tries the ports self-hosted apps use
+on the addresses the phone may reach and tells the phone which ones are open; the phone then opens each of them
+through the container, like a tile, to see which app it is, and lists them to add as tiles. It works away from
+home too. With a container from before 0.1.6 the phone looks at the Wi-Fi it is on by itself, and says that
+searching from away needs 0.1.6.
+
+What the container does, and does not do:
+
+- **Only for a paired phone**, inside the same authenticated connection as everything else. An unknown key fails
+  in the handshake as always.
+- **Nothing a phone could not reach anyway.** Every address and port it tries passes the same check as a connection
+  of that phone (its own scope, the container's `BROWSARR_SCOPE`, and the rules that are always on: never loopback,
+  link-local, multicast, the public internet, the container itself, its published address, or its own Docker
+  network without a rule written for it). A phone limited to single addresses (`browsarr scope`) has only those
+  tried. Network and broadcast addresses are skipped.
+- **A plain TCP connect scan.** From a Docker bridge network nothing else gets out (no ARP, no mDNS, no
+  broadcasts). The container opens a connection and closes it at once; it sends nothing, reads nothing and fetches
+  no page. Which app answers is found out by the phone through ordinary connections, so the container never acts as
+  a web client that could be steered.
+- **Bounded.** At most 1024 addresses per search (a /22). A scope wider than that (`10.0.0.0/8`,
+  `172.16.0.0/12`) is not searched as a whole: only the /24 around each private address of the container in
+  `BROWSARR_ENDPOINTS` (the machine it runs on, e.g. `192.168.0.5:8443` -> `192.168.0.0/24`); without one, the phone
+  is told the scope is too wide and how to narrow it. The phone names the ports (at most 128, from its catalog of
+  apps, plus at most 8 ports used only to tell whether a machine is there), so the container needs no update when
+  the catalog grows. A machine counts as there when one of those few ports answers or refuses within 0.4 s; its app
+  ports get 0.7 s each. At most 128 connection attempts at once, 64 machines at once, 120 s for a whole search, 512
+  open ports reported at most. One search at a time per phone, two at once in the container, 10 s between the end of
+  a phone's search and its next. The phone sees the progress and can stop it; closing the connection ends it in the
+  container at once, and so does removing the phone or changing its scope.
+- **Logged without the results.** The audit log gets who searched which networks with how many addresses and
+  ports, how it ended, how many open ports it found and how many attempts it made (`search`, `search_end`,
+  `search_busy`), never which addresses answered.
+
+A paired phone could already find the same by opening connections one by one; the search only makes it fast, and the
+limits above keep it from loading your network.
+
 ## Behind Nginx Proxy Manager
 
 Use this when you already run Nginx Proxy Manager (NPM) and do not want to open another port on your router. You
@@ -267,7 +306,7 @@ The image is built by this repository's workflow (`.github/workflows/image.yml`)
 signed without a key: the signature says which workflow run built it. To check it before you run it:
 
 ```sh
-cosign verify ghcr.io/namho-kang/browsarr:0.1.5 \
+cosign verify ghcr.io/namho-kang/browsarr:0.1.6 \
   --certificate-identity-regexp '^https://github.com/Namho-Kang/browsarr/\.github/workflows/image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -297,6 +336,7 @@ paths, headers, codes, passwords or keys.
 ```sh
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -race ./...
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzReadRequest -fuzztime 30s ./internal/proto
+docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzReadEvent -fuzztime 30s ./internal/proto
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzReadRequest -fuzztime 30s ./internal/ws
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzFrames -fuzztime 30s ./internal/ws
 docker run --rm -v "$PWD":/src -w /src golang:1.25 go test -mod=vendor -run xxx -fuzz FuzzProxyHead -fuzztime 30s ./internal/server
@@ -309,6 +349,16 @@ The tests state the security properties by name: `TestUnauthenticatedPeerLearnsN
 `TestDestinationsOutsideTheScopeAreRefused`, `TestLoopbackLinkLocalAndOwnAddressAlwaysRefused`,
 `TestPublicInternetRefused`, `TestHostnameIsResolvedOnceAndPinned`, `TestPhoneCannotWidenItsOwnScope`,
 `TestStartupFailsClosed`, `TestAuditLogHasNoSecrets`, `FuzzReadRequest`.
+
+For the search of the network (0.1.6): `TestSearchReportsTheOpenPortsAndNothingElse`, `TestAnUnknownKeyCannotSearch`,
+`TestASearchTouchesNothingAConnectRefuses`, `TestAPhoneWithANarrowScopeSearchesOnlyItsOwnAddresses`,
+`TestAWideScopeIsSearchedOnlyAroundTheContainersOwnAddress`, `TestASearchLooksAtNoMoreThan1024Addresses`,
+`TestTheSearchRequestIsBounded`, `TestTheSearchStopsAt512OpenPorts`, `TestOneSearchAtATimeAndACoolDown`,
+`TestClosingTheConnectionEndsTheSearch`, `TestTheSearchEndsAtItsTimeBudget`, `TestARevokedPhonesSearchEndsAtOnce`,
+`TestTheAuditLogSaysWhoSearchedWhereButNotWhatWasFound`, `TestStatusSaysTheContainerCanSearch`, and in
+`internal/proto`: `TestMalformedSearchIsRefused`, `TestSearchVectors` (the same `search-vectors.json` the apps test
+against), `FuzzReadRequest`, `FuzzReadEvent`. `go run ./test/refclient -dir ./phone search` runs a search from
+the command line and prints its events.
 
 For the way through a reverse proxy: `TestThroughAReverseProxyTheSameSessionRuns`,
 `TestThroughAReverseProxyAnUnknownKeyLearnsNothing`,
@@ -362,6 +412,12 @@ and a real Nginx Proxy Manager, but it has not had a hostile review. Neither has
 2026-12-01: 0.1.5 adds the phone that presents a valid code at once (no Allow on the page, no y at the terminal),
 gives "Connect this phone" a form for each kind of browser and a way on when no app takes it. Not reviewed yet.
 
+2026-12-01: 0.1.6 adds the search of the network for a paired phone (above, "Find the apps at home"). It reuses the
+policy of CONNECT for every attempt and has its own tests (above), a fuzzed request parser and an end-to-end run in
+Docker (a dropping machine, a machine outside the scope whose log shows no connection). Found while testing it with
+the apps: more than four handshakes at once from one address push each other out (the limit of handshakes in
+progress per address), so the apps read at most three pages through the container at once. Not reviewed yet.
+
 ## Wire format
 
 The https port speaks to two kinds of client, told apart in the TLS handshake by ALPN: a client that offers
@@ -375,9 +431,19 @@ Inside TLS 1.3 (ALPN `browsarr/1`, client certificate required), one request per
 "BRSR" | version=1 | type | length(2) | payload (at most 512 bytes)
 type 1 CONNECT : port(2) | host_len(1) | host            -> status(1), then the raw byte stream
 type 2 ENROLL  : code(16) | name_len(1) | name           -> status(1); since 0.1.5 at once (0 ok, or 1 when the key is known already)
-type 3 STATUS  : -                                       -> status(1) | length(2) | JSON
+type 3 STATUS  : -                                       -> status(1) | length(2) | JSON; since 0.1.6 the JSON has "search":1
+type 4 SEARCH  : alive_count(1) | alive ports(2 each, at most 8) | count(1) | ports(2 each, 1 to 128); no port 0,
+                 none twice                              -> status(1): 0, then events until the container closes;
+                                                            5 busy, then seconds to wait(2); 1 too many connections
+  event: kind(1) | length(2) | JSON (at most 1024 bytes)
+    1 start    {"networks":[...],"hosts":n,"ports":n,"wide":[...],"skipped":[...],"more":n}
+    2 progress {"done":n,"total":n}   (machines looked at, at most every 250 ms)
+    3 found    {"host":"192.168.0.10","port":8989}
+    4 end      {"reason":"done"|"time"|"limit","found":n}   (none when the phone left or was removed)
+  the phone ends a search by closing the connection (or sending any byte)
 status: 0 ok, 1 refused, 2 unreachable, 3 bad request, 4 (ENROLL, 0.1.4) nobody answered in time or the offer
-was cancelled. An app from before 0.1.4 reads every status but 0 as "not enrolled".
+was cancelled, 5 (SEARCH, 0.1.6) not now. An app from before 0.1.4 reads every status but 0 as "not enrolled".
+A container from before 0.1.6 closes a SEARCH without an answer, like any request it does not know.
 ```
 
 The pairing text (QR code, the text to paste) is `browsarr:` + base64url(JSON) `{"v":1,"pin":"<64 hex>","code":"<base64url, 16 bytes>","endpoints":[...],"ws":[...]}`.

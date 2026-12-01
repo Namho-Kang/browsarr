@@ -1,0 +1,190 @@
+{
+ "_comment": "The search of the network through the Browsarr container (container 0.1.6, app 0.1.21). requests: what the app sends (SEARCH, type 4). busy: the container's answer when it will not search now (status 5 and the seconds to wait). events: one event each (kind(1) | length(2) | JSON) and what the app reads from it; fields the app does not know are ignored. badEvents: events the app refuses (it then ends the search as broken). status: the STATUS answer and whether that container can search.",
+ "requests": [
+  {
+   "alive": [
+    80,
+    443,
+    22,
+    445,
+    8080
+   ],
+   "ports": [
+    80,
+    8989,
+    32400
+   ],
+   "hex": "425253520104001205005001bb001601bd1f90030050231d7e90"
+  },
+  {
+   "alive": [],
+   "ports": [
+    8096
+   ],
+   "hex": "425253520104000400011fa0"
+  }
+ ],
+ "busy": [
+  {
+   "hex": "05000a",
+   "seconds": 10
+  },
+  {
+   "hex": "050082",
+   "seconds": 130
+  }
+ ],
+ "events": [
+  {
+   "hex": "0100367b226e6574776f726b73223a5b223139322e3136382e302e302f3234225d2c22686f737473223a3235342c22706f727473223a36317d",
+   "kind": "start",
+   "networks": [
+    "192.168.0.0/24"
+   ],
+   "hosts": 254,
+   "ports": 61,
+   "wide": [],
+   "skipped": []
+  },
+  {
+   "hex": "01003a7b226e6574776f726b73223a5b5d2c22686f737473223a302c22706f727473223a36312c2277696465223a5b2231302e302e302e302f38225d7d",
+   "kind": "start",
+   "networks": [],
+   "hosts": 0,
+   "ports": 61,
+   "wide": [
+    "10.0.0.0/8"
+   ],
+   "skipped": []
+  },
+  {
+   "hex": "01005d7b226e6574776f726b73223a5b223139322e3136382e302e302f3232225d2c22686f737473223a313032342c22706f727473223a36312c22736b6970706564223a5b223139322e3136382e382e302f3234225d2c226d6f7265223a327d",
+   "kind": "start",
+   "networks": [
+    "192.168.0.0/22"
+   ],
+   "hosts": 1024,
+   "ports": 61,
+   "wide": [],
+   "skipped": [
+    "192.168.8.0/24"
+   ]
+  },
+  {
+   "hex": "0200177b22646f6e65223a31322c22746f74616c223a3235347d",
+   "kind": "progress",
+   "done": 12,
+   "total": 254
+  },
+  {
+   "hex": "0300237b22686f7374223a223139322e3136382e302e3130222c22706f7274223a383938397d",
+   "kind": "found",
+   "host": "192.168.0.10",
+   "port": 8989
+  },
+  {
+   "hex": "03001e7b22686f7374223a22666430303a3a3130222c22706f7274223a3434337d",
+   "kind": "found",
+   "host": "fd00::10",
+   "port": 443
+  },
+  {
+   "hex": "04001b7b22726561736f6e223a22646f6e65222c22666f756e64223a337d",
+   "kind": "end",
+   "reason": "done",
+   "found": 3
+  },
+  {
+   "hex": "04001b7b22726561736f6e223a2274696d65222c22666f756e64223a307d",
+   "kind": "end",
+   "reason": "time",
+   "found": 0
+  },
+  {
+   "hex": "02003d7b22646f6e65223a312c22746f74616c223a322c226c61746572223a2261206669656c642066726f6d2061206e6577657220636f6e7461696e6572227d",
+   "kind": "progress",
+   "done": 1,
+   "total": 2
+  }
+ ],
+ "badEvents": [
+  {
+   "why": "unknown kind",
+   "hex": "0900027b7d"
+  },
+  {
+   "why": "kind zero",
+   "hex": "0000027b7d"
+  },
+  {
+   "why": "longer than 1024",
+   "hex": "030401"
+  },
+  {
+   "why": "body is not JSON",
+   "hex": "030006686f73743d31"
+  },
+  {
+   "why": "found: not a private address",
+   "hex": "03001c7b22686f7374223a22382e382e382e38222c22706f7274223a38307d"
+  },
+  {
+   "why": "found: a name, not an address",
+   "hex": "03001e7b22686f7374223a226e61732e6c6f63616c222c22706f7274223a38307d"
+  },
+  {
+   "why": "found: loopback",
+   "hex": "03001e7b22686f7374223a223132372e302e302e31222c22706f7274223a38307d"
+  },
+  {
+   "why": "found: port 0",
+   "hex": "0300207b22686f7374223a223139322e3136382e302e3130222c22706f7274223a307d"
+  },
+  {
+   "why": "found: port too large",
+   "hex": "0300247b22686f7374223a223139322e3136382e302e3130222c22706f7274223a37303030307d"
+  },
+  {
+   "why": "found: port missing",
+   "hex": "0300177b22686f7374223a223139322e3136382e302e3130227d"
+  },
+  {
+   "why": "found: port as text",
+   "hex": "0300237b22686f7374223a223139322e3136382e302e3130222c22706f7274223a223830227d"
+  },
+  {
+   "why": "progress: done past total",
+   "hex": "0200147b22646f6e65223a352c22746f74616c223a347d"
+  },
+  {
+   "why": "end: no reason",
+   "hex": "04000b7b22666f756e64223a317d"
+  },
+  {
+   "why": "truncated body",
+   "hex": "03000a7b22686f"
+  }
+ ],
+ "status": [
+  {
+   "json": "{\"version\":\"0.1.6\",\"scope\":[\"192.168.0.0/24\"],\"time\":\"2026-12-01T00:00:00Z\",\"search\":1}",
+   "search": true
+  },
+  {
+   "json": "{\"version\":\"0.1.7\",\"scope\":[\"192.168.0.0/24\"],\"time\":\"2026-12-01T00:00:00Z\",\"search\":2}",
+   "search": true
+  },
+  {
+   "json": "{\"version\":\"0.1.5\",\"scope\":[\"192.168.0.0/24\"],\"time\":\"2026-12-01T00:00:00Z\"}",
+   "search": false
+  },
+  {
+   "json": "{\"version\":\"0.1.6\",\"search\":\"1\"}",
+   "search": false
+  },
+  {
+   "json": "not json",
+   "search": false
+  }
+ ]
+}

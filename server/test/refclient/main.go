@@ -8,6 +8,7 @@
 //	refclient -dir ./phone -via plain get http://192.168.0.10:8989/
 //	refclient -dir ./phone idle -seconds 120 http://192.168.0.10:8989/
 //	refclient -dir ./phone hold      open only the WebSocket, send nothing, say when and how it ends
+//	refclient -dir ./phone search [-alive 80,443] [-ports 80,8989] [-stop-after 2s]   the search of the network (0.1.6)
 //
 // It never prints the pairing code or a key.
 package main
@@ -88,6 +89,8 @@ func main() {
 			die("idle -seconds N <http://host:port/path>")
 		}
 		get(fs.Arg(0), time.Duration(*seconds)*time.Second)
+	case "search":
+		search(flag.Args()[1:])
 	case "hold":
 		hold()
 	default:
@@ -296,4 +299,53 @@ func get(address string, idle time.Duration) {
 	}
 	head, rest, _ := strings.Cut(string(body), "\r\n\r\n")
 	fmt.Printf("%s\n%d bytes of body: %s\n", strings.SplitN(head, "\r\n", 2)[0], len(rest), strings.TrimSpace(rest))
+}
+
+// search asks the container to search the network and prints each event as it comes, with the time since the start.
+func search(args []string) {
+	fs := flag.NewFlagSet("search", flag.ExitOnError)
+	alive := fs.String("alive", "80,443,22,445,8080", "ports that tell whether a machine is there")
+	ports := fs.String("ports", "80,443,3000,8080,8096,8443,8989,9000", "ports to look for apps on")
+	stop := fs.Duration("stop-after", 0, "close the connection after this time (cancels the search)")
+	_ = fs.Parse(args)
+	list := func(text string) []uint16 {
+		var out []uint16
+		for _, part := range strings.Split(text, ",") {
+			if part = strings.TrimSpace(part); part == "" {
+				continue
+			}
+			n, err := strconv.Atoi(part)
+			if err != nil || n < 1 || n > 65535 {
+				die("not a port: %q", part)
+			}
+			out = append(out, uint16(n))
+		}
+		return out
+	}
+	began := time.Now()
+	s, status := open(proto.EncodeSearch(list(*alive), list(*ports)), 10*time.Second)
+	if status == proto.StatusBusy {
+		var b [2]byte
+		_, _ = io.ReadFull(s, b[:])
+		fmt.Printf("busy: ask again in %d s\n", int(b[0])<<8|int(b[1]))
+		return
+	}
+	if status != proto.StatusOK {
+		die("status %d", status)
+	}
+	if *stop > 0 {
+		time.AfterFunc(*stop, func() {
+			fmt.Printf("%6.2fs closing the connection\n", time.Since(began).Seconds())
+			s.Close()
+		})
+	}
+	_ = s.SetDeadline(time.Now().Add(5 * time.Minute))
+	for {
+		kind, body, err := proto.ReadEvent(s)
+		if err != nil {
+			fmt.Printf("%6.2fs connection ended (%v)\n", time.Since(began).Seconds(), err)
+			return
+		}
+		fmt.Printf("%6.2fs %s %s\n", time.Since(began).Seconds(), map[byte]string{1: "start", 2: "progress", 3: "found", 4: "end"}[kind], body)
+	}
 }

@@ -2,7 +2,7 @@
 # `docker compose up -d` and open https://<this machine's address>:8443 in a browser (see README.md).
 services:
   browsarr:
-    image: ghcr.io/namho-kang/browsarr:0.1.5   # pin the digest (@sha256:...) once you have verified it
+    image: ghcr.io/namho-kang/browsarr:0.1.6   # pin the digest (@sha256:...) once you have verified it
     container_name: browsarr
     restart: unless-stopped
     user: "65532:65532"

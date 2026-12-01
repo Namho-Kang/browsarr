@@ -21,6 +21,9 @@ const (
 	TypeConnect = 1
 	TypeEnroll  = 2
 	TypeStatus  = 3
+	// TypeSearch (0.1.6) asks the container to look for apps inside the home network: it tries the given ports on
+	// the addresses this phone may reach and reports which ones are open. See Search below.
+	TypeSearch = 4
 
 	StatusOK          = 0
 	StatusDenied      = 1
@@ -29,12 +32,20 @@ const (
 	// StatusExpired answers ENROLL when nobody answered in time or the offer was cancelled (0.1.4). Apps from
 	// before it treat every status but StatusOK as "not enrolled", which is right.
 	StatusExpired = 4
+	// StatusBusy answers SEARCH (0.1.6) when this phone's search is still running, it searched a moment ago, or the
+	// container is already searching for other phones. Two bytes follow: the seconds to wait before asking again.
+	StatusBusy = 5
 
-	MaxPayload  = 512
-	CodeLen     = 16
-	MaxNameLen  = 64
-	MaxHostLen  = 253
-	headerLen   = 8
+	MaxPayload = 512
+	CodeLen    = 16
+	MaxNameLen = 64
+	MaxHostLen = 253
+	headerLen  = 8
+	// SEARCH limits: the ports to try on each address, and the few that tell whether a machine is there at all.
+	MaxSearchPorts = 128
+	MaxAlivePorts  = 8
+	// MaxEventLen bounds one event of a SEARCH answer.
+	MaxEventLen = 1024
 	magicString = "BRSR"
 )
 
@@ -45,6 +56,10 @@ type Request struct {
 	Port uint16 // CONNECT
 	Code []byte // ENROLL: the one-time pairing code
 	Name string // ENROLL: the device name the phone suggests
+	// SEARCH: the ports that tell whether a machine is there (tried first, a short time each) and the ports to look
+	// for apps on. Both without duplicates, never port 0.
+	Alive []uint16
+	Ports []uint16
 }
 
 var ErrMalformed = errors.New("malformed request")
@@ -101,8 +116,41 @@ func ReadRequest(r io.Reader) (Request, error) {
 			return Request{}, ErrMalformed
 		}
 		return Request{Type: typ}, nil
+	case TypeSearch:
+		// alive_count(1) | alive ports(2 each) | count(1) | ports(2 each)
+		alive, rest, ok := portList(payload, 0, MaxAlivePorts)
+		if !ok {
+			return Request{}, ErrMalformed
+		}
+		ports, rest, ok := portList(rest, 1, MaxSearchPorts)
+		if !ok || len(rest) != 0 {
+			return Request{}, ErrMalformed
+		}
+		return Request{Type: typ, Alive: alive, Ports: ports}, nil
 	}
 	return Request{}, ErrMalformed
+}
+
+// portList reads count(1) | ports(2 each): between min and max ports, none of them 0, no duplicates.
+func portList(b []byte, min, max int) ([]uint16, []byte, bool) {
+	if len(b) < 1 {
+		return nil, nil, false
+	}
+	count := int(b[0])
+	if count < min || count > max || len(b) < 1+2*count {
+		return nil, nil, false
+	}
+	out := make([]uint16, 0, count)
+	seen := map[uint16]bool{}
+	for i := 0; i < count; i++ {
+		p := binary.BigEndian.Uint16(b[1+2*i:])
+		if p == 0 || seen[p] {
+			return nil, nil, false
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out, b[1+2*count:], true
 }
 
 // cleanHost accepts an IP literal or a plain host name and returns it in lower case.
@@ -158,6 +206,57 @@ func EncodeEnroll(code []byte, name string) []byte {
 }
 
 func EncodeStatus() []byte { return frame(TypeStatus, nil) }
+
+func EncodeSearch(alive, ports []uint16) []byte {
+	payload := []byte{byte(len(alive))}
+	for _, p := range alive {
+		payload = binary.BigEndian.AppendUint16(payload, p)
+	}
+	payload = append(payload, byte(len(ports)))
+	for _, p := range ports {
+		payload = binary.BigEndian.AppendUint16(payload, p)
+	}
+	return frame(TypeSearch, payload)
+}
+
+// The answer to SEARCH (0.1.6) is status(1); after StatusOK a stream of events follows until the container closes
+// the connection, each kind(1) | length(2) | JSON (at most MaxEventLen bytes). The phone ends a search early by
+// closing the connection (or by sending any byte).
+const (
+	EventStart    = 1 // {"networks":[...],"hosts":n,"ports":n,"wide":[...],"skipped":[...]}
+	EventProgress = 2 // {"done":n,"total":n} hosts looked at
+	EventFound    = 3 // {"host":"192.168.0.10","port":8989} an open port
+	EventEnd      = 4 // {"reason":"done"|"time"|"limit"|"revoked","found":n}
+)
+
+var ErrEvent = errors.New("malformed search event")
+
+// EncodeEvent builds one event. Bodies longer than MaxEventLen are a programming error and are refused.
+func EncodeEvent(kind byte, body []byte) ([]byte, error) {
+	if len(body) > MaxEventLen || kind < EventStart || kind > EventEnd {
+		return nil, ErrEvent
+	}
+	out := []byte{kind, 0, 0}
+	binary.BigEndian.PutUint16(out[1:], uint16(len(body)))
+	return append(out, body...), nil
+}
+
+// ReadEvent reads one event of a SEARCH answer (the phones implement the same; Browsarr needs it in tests).
+func ReadEvent(r io.Reader) (byte, []byte, error) {
+	var head [3]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return 0, nil, err
+	}
+	n := int(binary.BigEndian.Uint16(head[1:]))
+	if head[0] < EventStart || head[0] > EventEnd || n > MaxEventLen {
+		return 0, nil, ErrEvent
+	}
+	body := make([]byte, n)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return 0, nil, ErrEvent
+	}
+	return head[0], body, nil
+}
 
 func frame(typ uint8, payload []byte) []byte {
 	out := make([]byte, headerLen, headerLen+len(payload))

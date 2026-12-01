@@ -140,6 +140,12 @@ func (p Policy) Decide(ctx context.Context, scope []Rule, host string, port uint
 	return netip.AddrPortFrom(addrs[0], port), nil
 }
 
+// Allows is the check Decide makes for an IP address: the search of the network (0.1.6) asks it for every address
+// and port it would try, so a search touches nothing a CONNECT could not reach.
+func (p Policy) Allows(scope []Rule, addr netip.Addr, port uint16) bool {
+	return p.allowed(scope, addr.Unmap().WithZone(""), port)
+}
+
 func (p Policy) allowed(scope []Rule, addr netip.Addr, port uint16) bool {
 	if port == 0 || !addr.IsValid() {
 		return false
