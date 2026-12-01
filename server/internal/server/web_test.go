@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"html"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -1211,5 +1212,115 @@ func TestThePageOriginThroughTheProxyIsTheConfiguredAddress(t *testing.T) {
 	q := &request{r: &http.Request{Host: "192.168.0.5:8443"}}
 	if got := w.pageOrigin(q); got != "https://192.168.0.5:8443" {
 		t.Errorf("on the https port: %q", got)
+	}
+}
+
+// 0.1.7: the proxy listener opened directly (by an address, or by a name of the https port) sends a browser to the
+// https page, and only ever to one of the container's own configured addresses inside the home network.
+func TestTheProxyListenerOpenedDirectlySendsTheBrowserToTheHTTPSPage(t *testing.T) {
+	_, proxy := startWeb(t, map[string]string{"BROWSARR_ENDPOINTS": "home.example.org:8443,192.168.0.5:8443,nas.lan:9443,wss://browsarr.example.org"})
+	p := unchecked(t, proxy)
+	for _, c := range []struct{ host, to string }{
+		{"192.168.0.5:8444", "https://192.168.0.5:8443/"},
+		{"192.168.0.9:8444", "https://192.168.0.5:8443/"}, // another address: the first home endpoint, never the request's
+		{"nas.lan:8444", "https://nas.lan:9443/"},
+		{"NAS.LAN", "https://nas.lan:9443/"},
+		{"10.9.9.9", "https://192.168.0.5:8443/"},
+		{"[fd00::1]:8444", "https://192.168.0.5:8443/"},
+		{"home.example.org", "https://192.168.0.5:8443/"}, // a name of the https port: the page at home
+	} {
+		p.host = c.host
+		for _, method := range []string{"GET", "HEAD"} {
+			status, _, hdr := p.do(method, "/some/path?x=1", nil)
+			if status != http.StatusFound || hdr.Get("Location") != c.to || hdr.Get("Browsarr-Page") != c.to {
+				t.Errorf("%s %s: %d %q %q", method, c.host, status, hdr.Get("Location"), hdr.Get("Browsarr-Page"))
+			}
+			if hdr.Get("Cache-Control") != "no-store" {
+				t.Errorf("%s %s: the redirect may be cached: %q", method, c.host, hdr.Get("Cache-Control"))
+			}
+		}
+	}
+	// an unknown name stays an unknown name, and a form is not redirected
+	for _, host := range []string{"evil.example.com", "192.168.0.5.evil.example.com", "nas.lan.evil.example.com"} {
+		p.host = host
+		if status, _, hdr := p.do("GET", "/", nil); status != http.StatusMisdirectedRequest || hdr.Get("Location") != "" {
+			t.Errorf("%s: %d %q", host, status, hdr.Get("Location"))
+		}
+	}
+	p.host = "192.168.0.5:8444"
+	if status, _, hdr := p.do("POST", "/login", url.Values{"user": {"x"}}); status == http.StatusFound || hdr.Get("Location") != "" {
+		t.Errorf("a form on the listener by address: %d %q", status, hdr.Get("Location"))
+	}
+	// the proxy's own name is served as before
+	p.host = "browsarr.example.org"
+	if status, _, hdr := p.do("GET", "/", nil); status == http.StatusFound || hdr.Get("Location") != "" {
+		t.Errorf("the proxy's name: %d %q", status, hdr.Get("Location"))
+	}
+}
+
+// Without an endpoint inside the home network the listener by address keeps its note, now with a link.
+func TestTheProxyListenerWithoutAHomeEndpointLinksToHTTPS(t *testing.T) {
+	_, proxy := startWeb(t, nil)
+	p := unchecked(t, proxy)
+	p.host = "192.168.0.5:8080"
+	status, page, hdr := p.do("GET", "/", nil)
+	if status != http.StatusMisdirectedRequest || hdr.Get("Location") != "" || !strings.Contains(page, `href="https://192.168.0.5:8443/"`) {
+		t.Errorf("%d %q %.400s", status, hdr.Get("Location"), page)
+	}
+	p.host = "203.0.113.7"
+	if _, page, _ = p.do("GET", "/", nil); strings.Contains(page, `href="https://203.0.113.7`) {
+		t.Errorf("a public address became a link: %.400s", page)
+	}
+}
+
+// The page's icons are served before login, to anyone, and are real pictures of the mark.
+func TestTheIconsAreServedBeforeLogin(t *testing.T) {
+	h, proxy := startWeb(t, nil)
+	b := h.browser()
+	for _, c := range []struct{ path, kind, magic string }{
+		{"/favicon.ico", "image/x-icon", "\x00\x00\x01\x00"},
+		{"/apple-touch-icon.png", "image/png", "\x89PNG"},
+		{"/favicon.svg", "image/svg+xml", "<svg"},
+	} {
+		for _, br := range []*browser{b, unchecked(t, proxy)} {
+			status, body, hdr := br.do("GET", c.path, nil)
+			if status != 200 || hdr.Get("Content-Type") != c.kind || !strings.HasPrefix(body, c.magic) || len(body) > 64*1024 {
+				t.Errorf("%s: %d %q %d bytes", c.path, status, hdr.Get("Content-Type"), len(body))
+			}
+		}
+	}
+	_, page, _ := b.do("GET", "/", nil)
+	for _, link := range []string{`href="/favicon.ico"`, `rel="apple-touch-icon" href="/apple-touch-icon.png"`} {
+		if !strings.Contains(page, link) {
+			t.Errorf("the page does not link %s", link)
+		}
+	}
+	// the icon file holds 16, 32 and 48 pixels, each a PNG
+	_, ico, _ := b.do("GET", "/favicon.ico", nil)
+	raw := []byte(ico)
+	if len(raw) < 6+3*16 || raw[4] != 3 {
+		t.Fatalf("favicon.ico entries: % x", raw[:6])
+	}
+	for i, want := range []int{16, 32, 48} {
+		e := raw[6+16*i:]
+		off := int(e[12]) | int(e[13])<<8 | int(e[14])<<16 | int(e[15])<<24
+		if int(e[0]) != want || off >= len(raw) || !strings.HasPrefix(string(raw[off:]), "\x89PNG") {
+			t.Errorf("entry %d: %d px at %d", i, e[0], off)
+		}
+	}
+	_, touch, _ := b.do("GET", "/apple-touch-icon.png", nil)
+	img, err := png.Decode(strings.NewReader(touch))
+	if err != nil || img.Bounds().Dx() != 180 || img.Bounds().Dy() != 180 {
+		t.Fatalf("apple-touch-icon.png: %v", err)
+	}
+	// navy plate at the corner, off-white stem, teal dot: the mark of mark.svg
+	for _, c := range []struct {
+		x, y    int
+		r, g, b uint32
+	}{{2, 2, 0x0D, 0x11, 0x1C}, {62, 90, 0xF4, 0xF6, 0xFA}, {97, 107, 0x6F, 0xD3, 0xC4}} {
+		r, g, bl, _ := img.At(c.x, c.y).RGBA()
+		if r>>8 != c.r || g>>8 != c.g || bl>>8 != c.b {
+			t.Errorf("(%d,%d) = %02x%02x%02x", c.x, c.y, r>>8, g>>8, bl>>8)
+		}
 	}
 }

@@ -5,7 +5,7 @@ addresses (`http://192.168.0.10:8989`) from anywhere, without putting each app b
 
 **Status: early.** The container runs, its security tests pass, and the Android app (0.1.8 and later) can pair with
 it and open apps through it. Adding a phone from the container's web page needs app 0.1.19 or later for its
-button (0.1.20 or later for the button of container 0.1.5); older apps still pair with the text from the page or the terminal. Finding the apps at home through the container (0.1.6) needs app 0.1.21 or later. The iPhone app does the same in its tests on the iOS Simulator, but it is not
+button (0.1.20 or later for the button of container 0.1.5); older apps still pair with the text from the page or the terminal. Finding the apps at home through the container (0.1.6) needs app 0.1.21 or later. Since 0.1.7 the port for the reverse proxy sends a browser that opens it directly to the https page, and the page has PNG icons; app 0.1.23 shows them on its tiles and keeps the https address for a tile that was made with that port. The iPhone app does the same in its tests on the iOS Simulator, but it is not
 distributed yet. Nobody outside the project has reviewed it. If you already use WireGuard or Tailscale, you do not need this.
 
 ## How it works
@@ -259,8 +259,15 @@ later on the phone; this check needs JavaScript in the browser.
 connects to that name, at home and away.
 
 The page through the proxy works only over https: its login cookie is marked `Secure`, so a browser does not keep
-it over plain http. Opening the 8080 port directly (`http://192.168.0.5:8080`) shows a note to use the https port
-instead. The container does not use what the proxy says about the visitor (`X-Forwarded-For`, `X-Real-IP`,
+it over plain http. Opening the 8080 port directly (`http://192.168.0.5:8080`, or with a name of the https port)
+sends the browser (GET and HEAD) to the https page at home since 0.1.7: a `302` to the address in
+`BROWSARR_ENDPOINTS` whose host is the one the browser asked for, else the first address there that is inside the
+home network (a private or link-local IP address, a name without a dot, or a name under `.local`, `.lan`, `.home`,
+`.home.arpa` or `.internal`), with the header `Browsarr-Page` naming the same address (the phone app recognises the
+container's listener by it and keeps the https address for the tile). The target is always one of those configured
+addresses, never anything taken from the request. Without such an address the note to use the https port stays,
+with a link to `https://<that IP address>:8443/` when the browser asked for a private IP address. A name that is
+not in `BROWSARR_ENDPOINTS` still gets `421`. The container does not use what the proxy says about the visitor (`X-Forwarded-For`, `X-Real-IP`,
 `X-Forwarded-Proto`) for anything.
 
 `compose.npm.yml` is the same container with no port published at all, on NPM's Docker network (Forward
@@ -274,7 +281,9 @@ forward WebSockets (Caddy, Traefik, a Cloudflare tunnel) should work the same wa
 ## The web page: what it shows and to whom
 
 Before the login, to anyone who reaches it: the login form (or, before the account exists, the form to create
-it), the Browsarr name and mark, its style sheet and its one script, and short error pages. Through the proxy,
+it), the Browsarr name and mark (`/favicon.svg`, and since 0.1.7 the same mark as `/favicon.ico` with 16, 32 and
+48 pixels and `/apple-touch-icon.png` with 180, made by `webassets/gen_icons.go`, so a phone or browser that cannot
+draw SVG shows the mark too), its style sheet and its one script, and short error pages. Through the proxy,
 before that: a page that checks for WebSockets, and the answer to that check (a WebSocket that is opened and
 closed at once, only for a browser that got its id from that page, from the page's own origin). Not the version, not the phones, not the
 addresses, not whether a user name exists ("the user name or password is wrong" either way, and the check takes
@@ -306,7 +315,7 @@ The image is built by this repository's workflow (`.github/workflows/image.yml`)
 signed without a key: the signature says which workflow run built it. To check it before you run it:
 
 ```sh
-cosign verify ghcr.io/namho-kang/browsarr:0.1.6 \
+cosign verify ghcr.io/namho-kang/browsarr:0.1.7 \
   --certificate-identity-regexp '^https://github.com/Namho-Kang/browsarr/\.github/workflows/image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -417,6 +426,10 @@ policy of CONNECT for every attempt and has its own tests (above), a fuzzed requ
 Docker (a dropping machine, a machine outside the scope whose log shows no connection). Found while testing it with
 the apps: more than four handshakes at once from one address push each other out (the limit of handshakes in
 progress per address), so the apps read at most three pages through the container at once. Not reviewed yet.
+
+2026-12-01: 0.1.7 sends a browser on the reverse-proxy port to the https page (above, "Behind Nginx Proxy Manager")
+and serves the mark as PNG icons before the login. Tests: `TestTheProxyListenerOpenedDirectlySendsTheBrowserToTheHTTPSPage`,
+`TestTheProxyListenerWithoutAHomeEndpointLinksToHTTPS`, `TestTheIconsAreServedBeforeLogin`. Not reviewed yet.
 
 ## Wire format
 
