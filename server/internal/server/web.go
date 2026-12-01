@@ -258,6 +258,12 @@ func (w *webState) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case "/favicon.svg":
 		w.asset(q, "webassets/mark.svg", "image/svg+xml")
 		return
+	case "/favicon.ico":
+		w.asset(q, "webassets/favicon.ico", "image/x-icon")
+		return
+	case "/apple-touch-icon.png":
+		w.asset(q, "webassets/apple-touch-icon.png", "image/png")
+		return
 	case "/app.css":
 		w.asset(q, "webassets/app.css", "text/css; charset=utf-8")
 		return
@@ -333,13 +339,71 @@ func (w *webState) knownHost(q *request) bool {
 		if !literal && w.s.knownName(name, true) {
 			return true
 		}
-		if literal {
-			// the proxy listener opened by its address inside the network: plain http, no place for a password
-			w.messageArgs(q, http.StatusMisdirectedRequest, q.t["err_plain"], "", name)
-			return false
+		if literal || w.s.knownName(name, false) {
+			// The proxy listener opened directly (by its address inside the network, or by a name of the https
+			// port): plain http, no place for a password. A browser is sent to the https page, and only ever to
+			// one of the container's own configured addresses: the request picks among them, nothing more.
+			if page := w.s.pageAddress(name); page != "" && (q.r.Method == http.MethodGet || q.r.Method == http.MethodHead) {
+				q.w.Header().Set(pageHeader, page)
+				http.Redirect(q.w, q.r, page, http.StatusFound)
+				return false
+			}
+			if literal {
+				next := ""
+				if addr, err := netip.ParseAddr(name); err == nil && addr.IsPrivate() {
+					next = "https://" + net.JoinHostPort(addr.String(), "8443") + "/"
+				}
+				w.messageArgs(q, http.StatusMisdirectedRequest, q.t["err_plain"], next, name)
+				return false
+			}
 		}
 	}
 	w.messageArgs(q, http.StatusMisdirectedRequest, q.t["err_host"], "", name)
+	return false
+}
+
+// pageHeader marks the redirect from the proxy listener to the https page (0.1.7): the phone app recognises it by
+// this header having the same value as Location, and then keeps the https address for the tile.
+const pageHeader = "Browsarr-Page"
+
+// pageAddress is the https page a browser on the proxy listener is sent to: the configured host:port endpoint
+// inside the home network whose host is [name], else the first such endpoint; "" when none is configured.
+func (s *Server) pageAddress(name string) string {
+	first := ""
+	for _, e := range s.cfg.Endpoints {
+		h, _, err := net.SplitHostPort(e)
+		if err != nil || !homeHost(h) {
+			continue
+		}
+		page := "https://" + e + "/"
+		if strings.EqualFold(h, name) {
+			return page
+		}
+		if first == "" {
+			first = page
+		}
+	}
+	return first
+}
+
+// homeHost: an address or name that only exists inside a home network (a private or link-local IP address, a
+// name without a dot, or a name under .local, .lan, .home, .home.arpa or .internal).
+func homeHost(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(h, "["), "]"))
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.IsPrivate() || addr.IsLinkLocalUnicast()
+	}
+	if h == "" || h == "localhost" {
+		return false
+	}
+	if !strings.Contains(h, ".") {
+		return true
+	}
+	for _, suffix := range []string{".local", ".lan", ".home", ".home.arpa", ".internal"} {
+		if strings.HasSuffix(h, suffix) {
+			return true
+		}
+	}
 	return false
 }
 

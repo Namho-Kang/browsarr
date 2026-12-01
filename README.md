@@ -64,10 +64,10 @@ If you are an agent asked to install the container for someone, read [AGENTS.md]
 
 ## Images and versions
 
-Images are built by this repository's workflow for amd64 and arm64, published to `ghcr.io/namho-kang/browsarr`, and signed with cosign. Each release has a tag (`v0.1.6` builds image `0.1.6`). The compose file on `main` names the current version.
+Images are built by this repository's workflow for amd64 and arm64, published to `ghcr.io/namho-kang/browsarr`, and signed with cosign. Each release has a tag (`v0.1.7` builds image `0.1.7`). The compose file on `main` names the current version.
 
 ```sh
-cosign verify ghcr.io/namho-kang/browsarr:0.1.6 \
+cosign verify ghcr.io/namho-kang/browsarr:0.1.7 \
   --certificate-identity-regexp '^https://github.com/Namho-Kang/browsarr/\.github/workflows/image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

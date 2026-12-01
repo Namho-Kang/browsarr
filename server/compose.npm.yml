@@ -3,7 +3,7 @@
 # compose.yml instead, which covers this case too. See README.md, "Behind Nginx Proxy Manager".
 services:
   browsarr:
-    image: ghcr.io/namho-kang/browsarr:0.1.6   # pin the digest (@sha256:...) once you have verified it
+    image: ghcr.io/namho-kang/browsarr:0.1.7   # pin the digest (@sha256:...) once you have verified it
     container_name: browsarr
     restart: unless-stopped
     user: "65532:65532"

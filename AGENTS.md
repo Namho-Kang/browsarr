@@ -79,7 +79,7 @@ If a reverse proxy will be used, check the proxy port with the public name as th
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: browsarr.example.org' http://<host address>:<8080 or the port you chose>/   # 200
 ```
 
-A `421` from that port means the Host name is not in `BROWSARR_ENDPOINTS`. Requests to that port by IP address also get `421`; that is expected.
+A `421` from that port means the Host name is not in `BROWSARR_ENDPOINTS`. Requests to that port by IP address get a `302` to the https page at the home address in `BROWSARR_ENDPOINTS` (since 0.1.7; `421` when no home address is there); that is expected.
 
 ## Nginx Proxy Manager
 
