@@ -330,7 +330,9 @@ const (
 type Entry struct {
 	Time time.Time `json:"time"`
 	// connect | deny | unreachable | enroll | enroll_refused | revoke | scope | rename | handshake_fail | bad_request | start |
-	// account_create | account_reset | login | login_fail | logout | password_change | offer
+	// account_create | account_reset | login | login_fail | logout | password_change | offer |
+	// search | search_end | search_busy (0.1.6: who searched which networks, how it ended and how many open ports;
+	// never which ones)
 	Event  string `json:"event"`
 	Device string `json:"device,omitempty"`
 	Dest   string `json:"dest,omitempty"`
