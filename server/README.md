@@ -4,8 +4,8 @@ A small container you run at home so the Browsarr phone app can open your self-h
 addresses (`http://192.168.0.10:8989`) from anywhere, without putting each app behind a reverse proxy.
 
 **Status: early.** The container runs, its security tests pass, and the Android app (0.1.8 and later) can pair with
-it and open apps through it. Adding a phone from the container's web page (0.1.4) needs the app version that comes
-after 0.1.18; older apps still pair with the text from the page or the terminal. The iPhone app does the same in its tests on the iOS Simulator, but it is not
+it and open apps through it. Adding a phone from the container's web page needs app 0.1.19 or later for its
+button (0.1.20 or later for the button of container 0.1.5); older apps still pair with the text from the page or the terminal. The iPhone app does the same in its tests on the iOS Simulator, but it is not
 distributed yet. Nobody outside the project has reviewed it. If you already use WireGuard or Tailscale, you do not need this.
 
 ## How it works
@@ -42,7 +42,7 @@ neither is in the proxy.
   and the network it sits on itself (in Docker: the bridge network, whose gateway is the Docker host) is only
   reachable through a rule written for exactly that network or address, never through a wide scope.
 - **One web page, behind a login** (0.1.4). You add, rename and remove phones on it. It runs on the same port as
-  the phones (the TLS handshake tells a browser from the app), has one account, one small script of its own (it only reloads a waiting page), and can be limited to
+  the phones (the TLS handshake tells a browser from the app), has one account, one small script of its own (it reloads a waiting page, notices when no app took the "Connect this phone" link and copies the pairing text), and can be limited to
   your home network or turned off (`BROWSARR_WEB`). The commands inside the container all still work.
 - **One dependency** (`rsc.io/qr`, vendored, for the terminal QR code). The image is `FROM scratch` with one
   static binary: no shell, no libc. It runs as a non-root user with a read-only root filesystem and no
@@ -142,15 +142,28 @@ refused: it would show in `docker inspect`.
 1. In the phone's Browsarr app: Settings > Browsarr. Type the page's address there and press **Open in browser**
    (or open the page any other way).
 2. Log in and press **Add a phone**.
-3. - On the phone itself: press **Connect this phone**. The app opens and shows the container's address and
-     fingerprint; press **Connect**.
+3. - On the phone itself: press **Connect this phone**. The app opens and connects.
    - On a computer: in the app, press **Scan QR code** and scan the code on the page (or copy the text under
      **Enter as text** into **Paste text**).
-4. The page now shows the phone's name and its key's fingerprint, and the app shows the same fingerprint.
-   If they match, press **Allow**.
+4. The page says **Connected: <the phone's name>** and the phone is in the list.
 
-The code behind the button, the QR code and the text is the same: it works once and for ten minutes, and the
-phone is only added when you press Allow on the page. Up to three can be open at once.
+There is nothing to compare and nothing to allow (since 0.1.5; the owner's decision). Having the code is what
+lets a phone in: the code behind the button, the QR code and the text is the same 128-bit random value, made only
+for someone logged in on the page (or at a terminal on the server), it works once and for ten minutes, and up to
+three can be open at once. The first phone that uses it is added; a phone you did not mean shows up in the list
+with its name and fingerprint, and **Remove** ends its access at once. Each new code and each added phone is a
+line in the audit log (name, fingerprint, where the code was made).
+
+If **Connect this phone** does not open the app (the app is not on the phone, or it is older than 0.1.20), the
+page says so after a moment and opens **Enter as text**: **Copy text**, then in the app Settings > Browsarr >
+Paste text. In an Android browser the button is an `intent:` link for the app's package (`app.browsarr`), so that
+no other app can take the code, and Chrome opens the container's short page saying so (with a link back to the text) when the app is missing;
+elsewhere it is `browsarr://pair/...`. Opened inside the Browsarr app (as a tile), the app takes the link itself.
+
+The app connects at once when the link is for the page the app itself just opened (**Open in browser** on its
+Browsarr screen, or the page open in one of its tiles) and pairs through that address only. A link that comes
+from anywhere else shows the container's address in the app and asks first: otherwise any web page could pair the
+phone with a container of its own choosing.
 
 On the page: rename a phone, remove it (its open connections are cut at once and it cannot come back), see when
 it was last seen and what it may reach. What a phone may reach is changed at the terminal (`browsarr scope`).
@@ -158,7 +171,7 @@ it was last seen and what it may reach. What a phone may reach is changed at the
 At the terminal, as before:
 
 ```sh
-docker exec -it browsarr /browsarr pair --name "my phone"     # QR code and pairing text; then confirm the phone's fingerprint
+docker exec -it browsarr /browsarr pair --name "my phone"     # QR code and pairing text; says "Connected" when the phone used it
 docker exec -it browsarr /browsarr devices
 docker exec -it browsarr /browsarr revoke "my phone"           # ends access at once, open connections too
 docker exec -it browsarr /browsarr scope "my phone" --set 192.168.0.10:8989,192.168.0.11:7878
@@ -216,7 +229,7 @@ Hostname `browsarr`). With it, `BROWSARR_WS_PROXY` set to that network's range (
 network> --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`) makes sure nothing but NPM can connect to the port.
 
 NPM closes a connection nothing has moved through for 90 seconds. The container sends a WebSocket ping every 25
-seconds, so a quiet connection, or a phone waiting for your Allow, stays open. Other reverse proxies that
+seconds, so a quiet connection stays open. Other reverse proxies that
 forward WebSockets (Caddy, Traefik, a Cloudflare tunnel) should work the same way; only NPM has been tested.
 
 ## The web page: what it shows and to whom
@@ -254,7 +267,7 @@ The image is built by this repository's workflow (`.github/workflows/image.yml`)
 signed without a key: the signature says which workflow run built it. To check it before you run it:
 
 ```sh
-cosign verify ghcr.io/namho-kang/browsarr:0.1.4 \
+cosign verify ghcr.io/namho-kang/browsarr:0.1.5 \
   --certificate-identity-regexp '^https://github.com/Namho-Kang/browsarr/\.github/workflows/image\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -292,7 +305,7 @@ docker build -t browsarr:local .
 
 The tests state the security properties by name: `TestUnauthenticatedPeerLearnsNothing`,
 `TestTLS12AndWrongALPNRejected`, `TestRevokedDeviceIsCutAtOnce`, `TestResumedSessionsAreCheckedToo`,
-`TestPairingCodeIsSingleUseAndExpires`, `TestTheOwnerMustConfirmAndARefusalSpendsTheCode`,
+`TestPairingCodeIsSingleUseAndExpires`, `TestTheFirstPhoneWithTheCodeIsAddedAtOnceAndTheCodeIsSpent`, `TestAClosedTerminalOfferTakesNoPhone`,
 `TestDestinationsOutsideTheScopeAreRefused`, `TestLoopbackLinkLocalAndOwnAddressAlwaysRefused`,
 `TestPublicInternetRefused`, `TestHostnameIsResolvedOnceAndPinned`, `TestPhoneCannotWidenItsOwnScope`,
 `TestStartupFailsClosed`, `TestAuditLogHasNoSecrets`, `FuzzReadRequest`.
@@ -311,8 +324,9 @@ For the web page (0.1.4): `TestABrowserGetsThePageOnTheHTTPSPortAndIsNeverAskedF
 `TestWithThePageOffABrowserGetsNoHandshake`, `TestTheFirstVisitorCreatesTheAccountAndAfterThatOnlyTheLoginIsShown`,
 `TestTheAccountCanBeSetInTheComposeFileWithThePasswordInAFile`, `TestLoginsAreLimitedAndComeBackByThemselves`,
 `TestSessions`, `TestAFormFromAnotherSiteIsRefused`, `TestOnlyKnownHostNamesAreServed`,
-`TestEveryAnswerCarriesTheSecurityHeaders`, `TestAPhoneIsAddedOnThePageAfterTheOwnerComparesItsFingerprint`,
-`TestARefusedExpiredCancelledOrAbandonedRequestEnrolsNothing`, `TestThePageKeepsAtMostThreeOffersOpen`,
+`TestEveryAnswerCarriesTheSecurityHeaders`, `TestAPhoneWithThePagesCodeIsAddedAtOnce`,
+`TestACancelledExpiredOrAlreadyKnownRequestEnrolsNothing`, `TestTheConnectLinkHasAFormForEachBrowserAndAWayOnWhenNoAppTakesIt`,
+`TestThePageOriginThroughTheProxyIsTheConfiguredAddress`, `TestThePageKeepsAtMostThreeOffersOpen`,
 `TestThePageAndThePhonesShareTheProxyHost`, `TestWithThePageOnlyAtHomeTheProxyDoesNotServeIt`,
 `TestAnAccountResetEndsSessionsAndKeepsPhones`, `TestNothingSecretReachesTheAuditLog`, `TestPairingVectors`,
 `TestThroughAProxyThePageWantsAWebSocketFirst`, `TestALoginFormSentWithAStillValidSessionLogsIn`,
@@ -332,7 +346,8 @@ a regression test: the Docker host and the container's own published address wer
 handshake (`TestStalledConnectionsCannotKeepTheOwnerOut`); a paired phone could grow the audit log without bound
 (`TestAFloodOfEventsCannotGrowTheLogWithoutBound`, `TestTheLogFileHasASizeLimit`); a phone could claim a name
 with invisible or direction-changing characters (`TestMalformedIsRefused`); a phone waiting for approval was kept
-connected after the owner's terminal left (`TestAPhoneWaitingForApprovalIsLetGoWhenTheWindowCloses`); network and
+connected after the owner's terminal left (since 0.1.5 there is no approval to wait for:
+`TestAClosedTerminalOfferTakesNoPhone`); network and
 broadcast addresses counted as hosts (`TestNetworkAndBroadcastAddressesAreNotHosts`). No human security
 professional has reviewed the container yet.
 
@@ -343,6 +358,9 @@ opened lost its connection. Fixed in 0.1.3 (`TestATunnelStillCarriesDataAfterThe
 
 2026-12-01: the web page (0.1.4) is new. It has its own tests (above) and was checked with a real browser engine
 and a real Nginx Proxy Manager, but it has not had a hostile review. Neither has the rest of 0.1.4.
+
+2026-12-01: 0.1.5 adds the phone that presents a valid code at once (no Allow on the page, no y at the terminal),
+gives "Connect this phone" a form for each kind of browser and a way on when no app takes it. Not reviewed yet.
 
 ## Wire format
 
@@ -356,15 +374,17 @@ Inside TLS 1.3 (ALPN `browsarr/1`, client certificate required), one request per
 ```
 "BRSR" | version=1 | type | length(2) | payload (at most 512 bytes)
 type 1 CONNECT : port(2) | host_len(1) | host            -> status(1), then the raw byte stream
-type 2 ENROLL  : code(16) | name_len(1) | name           -> status(1) after the owner answers
+type 2 ENROLL  : code(16) | name_len(1) | name           -> status(1); since 0.1.5 at once (0 ok, or 1 when the key is known already)
 type 3 STATUS  : -                                       -> status(1) | length(2) | JSON
 status: 0 ok, 1 refused, 2 unreachable, 3 bad request, 4 (ENROLL, 0.1.4) nobody answered in time or the offer
 was cancelled. An app from before 0.1.4 reads every status but 0 as "not enrolled".
 ```
 
-The pairing text (QR code, the text to paste, and the page's "Connect this phone" link, which is the same
-string) is `browsarr:` + base64url(JSON) `{"v":1,"pin":"<64 hex>","code":"<base64url, 16 bytes>","endpoints":[...],"ws":[...]}`.
+The pairing text (QR code, the text to paste) is `browsarr:` + base64url(JSON) `{"v":1,"pin":"<64 hex>","code":"<base64url, 16 bytes>","endpoints":[...],"ws":[...]}`.
 When the page was opened by an IP address on the https port, that address is added to `endpoints`.
+The page's "Connect this phone" link (0.1.5) carries the same base64url part: `browsarr://pair/<it>`, or in an
+Android browser `intent://pair/<it>#Intent;scheme=browsarr;package=app.browsarr;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=https://<the page>/noapp?id=<offer>;end`
+(the fallback only when the page knows its own address). Up to 0.1.4 the link was the pairing text itself.
 
 Through a reverse proxy the same TLS 1.3 session runs as the payload of a WebSocket (RFC 6455) that the proxy
 forwards to `BROWSARR_WS_LISTEN` as plain HTTP:

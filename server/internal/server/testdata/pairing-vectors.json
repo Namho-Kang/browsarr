@@ -1,5 +1,5 @@
 {
- "about": "Pairing from the container's web page (0.1.4): the link \"Connect this phone\" is the pairing text itself (browsarr:...), the ENROLL statuses, and how the app makes the page's address from what the owner typed. The same file is server/internal/server/testdata/pairing-vectors.json in the container's repository.",
+ "about": "Pairing from the container's web page: the forms of the link \"Connect this phone\" (0.1.5: emit) and every form the app reads (forms), the ENROLL statuses, and how the app makes the page's address from what the owner typed. The same file is server/internal/server/testdata/pairing-vectors.json in the container's repository.",
  "status": {
   "ok": 0,
   "denied": 1,
@@ -73,6 +73,84 @@
   {
    "note": "not a pairing text",
    "in": "browsarr:hello",
+   "valid": false
+  }
+ ],
+ "emit": {
+  "note": "what the page's link is, with {payload} = the pairing text without 'browsarr:' and {fallback} = the page's own address of its page for 'the app did not open' (/noapp?id=<offer>), URL-encoded",
+  "android": "intent://pair/{payload}#Intent;scheme=browsarr;package=app.browsarr;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url={fallback};end",
+  "androidNoFallback": "intent://pair/{payload}#Intent;scheme=browsarr;package=app.browsarr;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end",
+  "other": "browsarr://pair/{payload}"
+ },
+ "forms": [
+  {
+   "note": "the pairing text (0.1.4's link, the QR, the copied text)",
+   "in": "browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": true
+  },
+  {
+   "note": "the link on iPhone and other browsers (0.1.5)",
+   "in": "browsarr://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": true
+  },
+  {
+   "note": "the scheme in capitals",
+   "in": "BROWSARR://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": true
+  },
+  {
+   "note": "the Android link as a page inside the app sees it (0.1.5)",
+   "in": "intent://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ#Intent;scheme=browsarr;package=app.browsarr;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=https%3A%2F%2F192.168.0.5%3A8443%2Fnoapp%3Fid%3D0123456789abcdef;end",
+   "valid": true
+  },
+  {
+   "note": "the Android link without a fallback",
+   "in": "intent://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ#Intent;scheme=browsarr;package=app.browsarr;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;end",
+   "valid": true
+  },
+  {
+   "note": "pasted without the prefix",
+   "in": "eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": true
+  },
+  {
+   "note": "pasted with spaces and a line break",
+   "in": " browsarr:eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFi\nYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ \n",
+   "valid": true
+  },
+  {
+   "note": "another path",
+   "in": "browsarr://open/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": false
+  },
+  {
+   "note": "an intent for another scheme",
+   "in": "intent://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ#Intent;scheme=market;package=app.browsarr;end",
+   "valid": false
+  },
+  {
+   "note": "an intent for another app",
+   "in": "intent://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ#Intent;scheme=browsarr;package=com.example.other;end",
+   "valid": false
+  },
+  {
+   "note": "an intent without its end",
+   "in": "intent://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ#Intent;scheme=browsarr",
+   "valid": false
+  },
+  {
+   "note": "https is not a pairing link",
+   "in": "https://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ",
+   "valid": false
+  },
+  {
+   "note": "nothing after pair/",
+   "in": "browsarr://pair/",
+   "valid": false
+  },
+  {
+   "note": "a query after the payload",
+   "in": "browsarr://pair/eyJ2IjoxLCJwaW4iOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwiY29kZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJlbmRwb2ludHMiOlsiMTkyLjE2OC4wLjU6ODQ0MyJdfQ?x=1",
    "valid": false
   }
  ],

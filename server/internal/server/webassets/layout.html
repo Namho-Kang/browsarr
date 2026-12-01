@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex, nofollow">
-{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}}">{{end}}
+{{if .Refresh}}<noscript><meta http-equiv="refresh" content="{{.Refresh}}"></noscript>{{end}}
 <title>Browsarr</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
@@ -66,7 +66,7 @@
   <h2>{{.T.open_offers}}</h2>
   <ul class="list">
   {{range .Offers}}
-    <li class="card row"><span>{{if eq .State "presented"}}{{$.T.offer_presented_short}}{{else}}{{$.T.offer_waiting_short}}{{end}}<br><small>{{.Left}}</small></span><a class="button" href="/offer?id={{.ID}}">{{$.T.open}}</a></li>
+    <li class="card row"><span>{{$.T.offer_waiting_short}}<br><small>{{.Left}}</small></span><a class="button" href="/offer?id={{.ID}}">{{$.T.open}}</a></li>
   {{end}}
   </ul>
   {{end}}
@@ -117,36 +117,33 @@
   {{if eq .State "waiting"}}
     <h1>{{$.T.offer_title}}</h1>
     <p class="lead">{{$.T.offer_lead}}</p>
-    <a class="button primary wide applink" href="{{.LinkURL}}">{{$.T.offer_this_phone}}</a>
+    <a class="button primary wide applink" id="applink" href="{{.LinkURL}}">{{$.T.offer_this_phone}}</a>
     <p class="hint">{{$.T.offer_this_phone_hint}}</p>
+    <div class="note bad" id="applink-failed" role="alert"{{if not $.NoApp}} hidden{{end}}>
+      <p class="strong">{{$.T.applink_failed_title}}</p>
+      <p>{{$.T.applink_failed}}</p>
+    </div>
+    <details class="card" id="as-text"{{if $.NoApp}} open{{end}}><summary>{{$.T.offer_text}}</summary>
+      <ol class="steps">
+        <li>{{$.T.offer_text_copy}}</li>
+        <li>{{$.T.offer_text_paste}}</li>
+      </ol>
+      <button type="button" class="primary wide" id="copy-text" hidden data-copied="{{$.T.copied}}" data-failed="{{$.T.copy_failed}}">{{$.T.copy_text}}</button>
+      <p class="hint" id="copy-result" role="status" hidden></p>
+      <textarea class="mono" id="pairing-text" readonly rows="5" aria-label="{{$.T.offer_text}}">{{.Text}}</textarea>
+    </details>
     <div class="card qr-card">
       <img class="qr" src="/offer/qr?id={{.ID}}" alt="{{$.T.offer_qr_alt}}" width="300" height="300">
       <p>{{$.T.offer_scan}}</p>
     </div>
-    <details class="card"><summary>{{$.T.offer_text}}</summary>
-      <p class="hint">{{$.T.offer_text_hint}}</p>
-      <textarea class="mono" readonly rows="5" aria-label="{{$.T.offer_text}}">{{.Text}}</textarea>
-    </details>
     <p class="hint">{{.Left}} · {{$.T.offer_once}}</p>
     <a class="button wide" href="/offer?id={{.ID}}">{{$.T.offer_look_again}}</a>
     <form method="post" action="/offer/answer"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button name="answer" value="cancel" type="submit" class="wide">{{$.T.cancel}}</button></form>
-  {{else if eq .State "presented"}}
-    <h1>{{$.T.offer_presented}}</h1>
-    <div class="card">
-      <dl class="facts"><dt>{{$.T.phone_name}}</dt><dd>{{.Phone}}</dd></dl>
-      <p class="label">{{$.T.phone_fingerprint}}</p>
-      <p class="fp mono">{{.PhoneFPShort}}</p>
-    </div>
-    <p class="lead">{{$.T.offer_compare}}</p>
-    <form method="post" action="/offer/answer" class="two">
-      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="fp" value="{{.PhoneFP}}">
-      <button name="answer" value="deny" type="submit" class="danger">{{$.T.deny}}</button>
-      <button name="answer" value="allow" type="submit" class="primary">{{$.T.allow}}</button>
-    </form>
   {{else if eq .State "deciding"}}
     <p class="note">{{$.T.offer_deciding}}</p>
   {{else if eq .State "enrolled"}}
     <p class="note good" role="status">{{printf $.T.offer_enrolled .Device}}</p>
+    <p class="hint">{{$.T.fingerprint}} <span class="mono">{{.PhoneFPShort}}</span></p>
     <p class="lead">{{$.T.offer_enrolled_next}}</p>
     <a class="button primary wide" href="/">{{$.T.to_phones}}</a>
   {{else}}
@@ -155,6 +152,12 @@
     <p><a href="/">{{$.T.to_phones}}</a></p>
   {{end}}
   {{end}}
+
+{{else if eq .View "noapp"}}
+  <h1>{{.T.applink_failed_title}}</h1>
+  <p class="lead">{{.T.noapp_lead}}</p>
+  <a class="button primary wide" href="{{.Next}}">{{.T.noapp_back}}</a>
+  <p class="hint">{{.T.noapp_steps}}</p>
 
 {{else if eq .View "remove"}}
   {{with .Phone}}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Namho-Kang/browsarr/server/internal/proto"
+	"github.com/Namho-Kang/browsarr/server/internal/store"
 	"github.com/Namho-Kang/browsarr/server/internal/testclient"
 	"github.com/Namho-Kang/browsarr/server/internal/ws"
 )
@@ -162,16 +163,12 @@ const handshakeText = "GET / HTTP/1.1\r\nHost: browsarr.example.org\r\nUpgrade: 
 
 func TestThroughAReverseProxyTheSameSessionRuns(t *testing.T) {
 	h, proxied := startWS(t, nil)
-	// pairing, with the owner's answer, through the proxy
+	// pairing through the proxy
 	id := newIdentity(t)
-	payload, offer, decide, _, err := h.srv.OpenPairing("phone", nil)
+	payload, _, _, err := h.srv.OpenPairing("phone", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		cand := <-offer
-		decide <- cand.Fingerprint != ""
-	}()
 	s, status := h.talkWS(proxied, h.phone(id), proto.EncodeEnroll(codeOf(t, payload), "test phone"))
 	if status != proto.StatusOK {
 		t.Fatalf("enrol through the proxy: status %d", status)
@@ -220,7 +217,7 @@ func TestThroughAReverseProxyTheSameSessionRuns(t *testing.T) {
 	}
 	h.srv.Wait()
 	log, _ := os.ReadFile(filepath.Join(h.dir, "audit.log"))
-	for _, want := range []string{`"event":"enroll","device":"phone","remote":"127.0.0.1","via":"proxy"`,
+	for _, want := range []string{`"event":"enroll","device":"phone","remote":"127.0.0.1","note":"fingerprint ` + store.Fingerprint(id.Leaf) + `, code made at the terminal","via":"proxy"`,
 		`"event":"connect","device":"phone","dest":"192.168.0.10:8989"`, `"via":"proxy"`, `"event":"deny","device":"phone","dest":"10.9.9.9:22"`, `"event":"revoke"`} {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("the audit log lacks %s", want)
@@ -490,8 +487,8 @@ func TestAQuietConnectionThroughAProxyIsKeptAwake(t *testing.T) {
 		t.Fatalf("pings every %v", h.srv.ping)
 	}
 	h.srv.ping = 40 * time.Millisecond
-	// a phone waiting for the owner's answer
-	payload, offer, decide, _, _ := h.srv.OpenPairing("phone", nil)
+	// a phone that opened the connection and is quiet before it sends its code
+	payload, _, _, _ := h.srv.OpenPairing("phone", nil)
 	id := newIdentity(t)
 	conn, err := upgrade(t, proxied, "/")
 	if err != nil {
@@ -501,17 +498,13 @@ func TestAQuietConnectionThroughAProxyIsKeptAwake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		<-offer
-		time.Sleep(400 * time.Millisecond)
-		decide <- true
-	}()
+	time.Sleep(400 * time.Millisecond)
 	status, err := s.Request(proto.EncodeEnroll(codeOf(t, payload), "phone"), 5*time.Second)
 	if err != nil || status != proto.StatusOK {
 		t.Fatalf("enrol: %d, %v", status, err)
 	}
 	if n := conn.PingCount(); n < 5 {
-		t.Errorf("%d pings while waiting for the owner", n)
+		t.Errorf("%d pings while the phone was quiet", n)
 	}
 	// an open tunnel nothing moves through
 	conn, err = upgrade(t, proxied, "/")
@@ -733,7 +726,7 @@ func TestProxiedAddresses(t *testing.T) {
 
 func TestThePairingTextCarriesBothKindsOfAddress(t *testing.T) {
 	offerOf := func(h *harness) map[string]any {
-		payload, _, _, _, err := h.srv.OpenPairing("phone", nil)
+		payload, _, _, err := h.srv.OpenPairing("phone", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

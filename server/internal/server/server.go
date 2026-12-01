@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	Version = "0.1.4"
+	Version = "0.1.5"
 
 	handshakeTimeout  = 3 * time.Second
 	requestTimeout    = 5 * time.Second
