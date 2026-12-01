@@ -129,18 +129,14 @@ func (h *harness) talk(cfg *tls.Config, request []byte) (*tls.Conn, int) {
 	return conn, int(status[0])
 }
 
-// enroll pairs a new identity the way a phone does and has the owner say yes.
+// enroll pairs a new identity the way a phone does: having the code is enough (0.1.5).
 func (h *harness) enroll(name string) tls.Certificate {
 	h.t.Helper()
 	id := newIdentity(h.t)
-	payload, offer, decide, _, err := h.srv.OpenPairing(name, nil)
+	payload, _, _, err := h.srv.OpenPairing(name, nil)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	go func() {
-		<-offer
-		decide <- true
-	}()
 	conn, status := h.talk(clientConfig(&id), proto.EncodeEnroll(codeOf(h.t, payload), "test phone"))
 	if status != proto.StatusOK {
 		h.t.Fatalf("enrol: status %d", status)
@@ -246,7 +242,7 @@ func TestDestinationsOutsideTheScopeAreRefused(t *testing.T) {
 func TestPairingCodeIsSingleUseAndExpires(t *testing.T) {
 	h := start(t)
 	// a wrong code gets nothing
-	payload, _, _, _, _ := h.srv.OpenPairing("phone", nil)
+	payload, _, _, _ := h.srv.OpenPairing("phone", nil)
 	stranger := newIdentity(t)
 	if conn, status := h.talk(clientConfig(&stranger), proto.EncodeEnroll(make([]byte, proto.CodeLen), "x")); conn != nil || status != -1 {
 		t.Fatalf("wrong code: status %d", status)
@@ -262,7 +258,7 @@ func TestPairingCodeIsSingleUseAndExpires(t *testing.T) {
 	}
 
 	// an expired window is closed even with the right code
-	payload, _, _, _, _ = h.srv.OpenPairing("phone two", nil)
+	payload, _, _, _ = h.srv.OpenPairing("phone two", nil)
 	late := func() time.Time { return time.Now().Add(pairingWindow + time.Second) }
 	h.srv.clock.Store(&late)
 	if conn, status := h.talk(clientConfig(&stranger), proto.EncodeEnroll(codeOf(t, payload), "x")); conn != nil || status != -1 {
@@ -275,29 +271,42 @@ func TestPairingCodeIsSingleUseAndExpires(t *testing.T) {
 	}
 }
 
-func TestTheOwnerMustConfirmAndARefusalSpendsTheCode(t *testing.T) {
+func TestTheFirstPhoneWithTheCodeIsAddedAtOnceAndTheCodeIsSpent(t *testing.T) {
 	h := start(t)
-	payload, offer, decide, _, _ := h.srv.OpenPairing("phone", nil)
-	intruder := newIdentity(t)
-	go func() {
-		c := <-offer
-		if c.Fingerprint != store.Fingerprint(intruder.Leaf) {
-			t.Errorf("the owner was shown another fingerprint")
-		}
-		decide <- false
-	}()
-	conn, status := h.talk(clientConfig(&intruder), proto.EncodeEnroll(codeOf(t, payload), "intruder"))
-	if status != proto.StatusDenied {
+	payload, o, _, _ := h.srv.OpenPairing("phone", nil)
+	first := newIdentity(t)
+	conn, status := h.talk(clientConfig(&first), proto.EncodeEnroll(codeOf(t, payload), "Pixel"))
+	if status != proto.StatusOK {
 		t.Fatalf("status %d", status)
 	}
 	conn.Close()
-	if len(h.srv.Devices()) != 0 {
-		t.Fatal("a refused device was enrolled")
+	select {
+	case <-o.done:
+	case <-time.After(time.Second):
+		t.Fatal("the terminal's offer did not end when the phone was added")
 	}
-	// the same code cannot be tried again by anyone
-	honest := newIdentity(t)
-	if c, status := h.talk(clientConfig(&honest), proto.EncodeEnroll(codeOf(t, payload), "phone")); c != nil || status != -1 {
+	if st, name := h.srv.result(o); st != offerEnrolled || name != "phone" {
+		t.Fatalf("result %d %q", st, name)
+	}
+	devs := h.srv.Devices()
+	if len(devs) != 1 || devs[0].Fingerprint != store.Fingerprint(first.Leaf) || devs[0].Via != "terminal" {
+		t.Fatalf("devices: %+v", devs)
+	}
+	// the same code cannot be used again by anyone
+	second := newIdentity(t)
+	if c, status := h.talk(clientConfig(&second), proto.EncodeEnroll(codeOf(t, payload), "phone")); c != nil || status != -1 {
 		t.Fatalf("the spent code was taken again: status %d", status)
+	}
+	// the phone that lost its connection before it heard the answer asks again and is told it is in
+	if c, status := h.talk(clientConfig(&first), proto.EncodeEnroll(codeOf(t, payload), "Pixel")); status != proto.StatusOK {
+		t.Fatalf("asking again: status %d", status)
+	} else {
+		c.Close()
+	}
+	log := strings.Join(h.srv.AuditTail(20), "\n")
+	if !strings.Contains(log, `"event":"offer"`) || !strings.Contains(log, `"event":"enroll","device":"phone"`) ||
+		!strings.Contains(log, "fingerprint "+store.Fingerprint(first.Leaf)+", code made at the terminal") {
+		t.Fatalf("audit: %s", log)
 	}
 }
 
@@ -357,7 +366,7 @@ func TestPhoneCannotWidenItsOwnScope(t *testing.T) {
 	id := h.enroll("phone")
 	before := h.srv.Devices()[0].Scope
 	// an enrolled device asking to enrol again, with or without an open window, changes nothing
-	payload, _, _, _, _ := h.srv.OpenPairing("second", []string{"10.0.0.0/8"})
+	payload, _, _, _ := h.srv.OpenPairing("second", []string{"10.0.0.0/8"})
 	conn, status := h.talk(clientConfig(&id), proto.EncodeEnroll(codeOf(t, payload), "x"))
 	if status != proto.StatusBadRequest {
 		t.Fatalf("status %d", status)
@@ -470,9 +479,8 @@ func TestFailedHandshakesSlowAnAddressDownButNeverSuccessfulOnes(t *testing.T) {
 
 func TestAuditLogHasNoSecrets(t *testing.T) {
 	h := start(t)
-	payload, offer, decide, _, _ := h.srv.OpenPairing("phone", nil)
+	payload, _, _, _ := h.srv.OpenPairing("phone", nil)
 	id := newIdentity(t)
-	go func() { <-offer; decide <- true }()
 	conn, status := h.talk(clientConfig(&id), proto.EncodeEnroll(codeOf(t, payload), "test phone"))
 	if status != proto.StatusOK {
 		t.Fatalf("status %d", status)
@@ -539,28 +547,18 @@ func TestStalledConnectionsCannotKeepTheOwnerOut(t *testing.T) {
 	}
 }
 
-func TestAPhoneWaitingForApprovalIsLetGoWhenTheWindowCloses(t *testing.T) {
+func TestAClosedTerminalOfferTakesNoPhone(t *testing.T) {
 	h := start(t)
-	payload, offer, _, _, _ := h.srv.OpenPairing("phone", nil)
-	id := newIdentity(t)
-	result := make(chan int, 1)
-	go func() {
-		_, status := h.talk(clientConfig(&id), proto.EncodeEnroll(codeOf(t, payload), "phone"))
-		result <- status
-	}()
-	<-offer
-	// the owner's terminal goes away without an answer
+	payload, o, _, _ := h.srv.OpenPairing("phone", nil)
+	// the owner's terminal goes away before a phone used the code
 	h.srv.ClosePairing()
-	select {
-	case status := <-result:
-		if status != proto.StatusDenied {
-			t.Fatalf("status %d", status)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the phone's connection was kept waiting after the window closed")
+	<-o.done
+	id := newIdentity(t)
+	if c, status := h.talk(clientConfig(&id), proto.EncodeEnroll(codeOf(t, payload), "phone")); c != nil || status != -1 {
+		t.Fatalf("status %d", status)
 	}
 	if len(h.srv.Devices()) != 0 {
-		t.Fatal("a device was enrolled without an answer")
+		t.Fatal("a device was enrolled with a closed offer")
 	}
 }
 

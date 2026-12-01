@@ -23,18 +23,19 @@ import (
 )
 
 // A pairing offer is one use of a one-time code: opened at the terminal (`browsarr pair`) or on the web page
-// ("Add a phone"). A phone that presents the code is shown to whoever opened the offer, with its key's
-// fingerprint, and is enrolled only when that person says yes. Several offers can be open at once (one from
-// the terminal, up to three from the page); each code works once and for ten minutes.
+// ("Add a phone"). The first phone that presents the code is enrolled at once (0.1.5; the owner's decision: there
+// is no step that asks to compare fingerprints). Having the code is the authorisation: it is made only for
+// someone logged in on the page or at a terminal on the server, it is 128 random bits, it works once and for ten
+// minutes, and at most three are open from the page (one from the terminal). The phone shows up in the page's list
+// with its fingerprint, where it can be removed.
 
 type offerState int
 
 const (
-	offerWaiting   offerState = iota // no phone has presented the code yet
-	offerPresented                   // a phone presented it and waits for the answer
-	offerDeciding                    // the answer was given; the phone is being enrolled or told no
+	offerWaiting  offerState = iota // no phone has presented the code yet
+	offerDeciding                   // a phone presented it and is being enrolled
 	offerEnrolled
-	offerDenied
+	offerDenied // the phone could not be enrolled (its key is known already), or the terminal went away
 	offerExpired // the time ran out, or whoever opened the offer went away or cancelled it
 )
 
@@ -54,9 +55,7 @@ type offer struct {
 	from      session // where the phone that presented the code came from
 	device    string  // the enrolled device's name
 
-	presented chan candidate // to the terminal: a phone presented the code
-	decision  chan bool
-	done      chan struct{} // closed when the offer ends for any reason
+	done chan struct{} // closed when the offer ends for any reason
 	once      sync.Once
 }
 
@@ -98,14 +97,14 @@ func (s *Server) openOffer(origin, name string, scope []string, extra string) (*
 	o := &offer{
 		id: hex.EncodeToString(idRaw), code: code, name: name, scope: scope, origin: origin, extra: extra,
 		opened: now, expires: now.Add(pairingWindow),
-		presented: make(chan candidate, 1), decision: make(chan bool, 1), done: make(chan struct{}),
+		done: make(chan struct{}),
 	}
 	var ended []*offer
 	s.mu.Lock()
 	s.pruneOffers(now)
 	var same []*offer
 	for _, other := range s.offers {
-		if other.origin == origin && other.state <= offerPresented {
+		if other.origin == origin && other.state == offerWaiting {
 			same = append(same, other)
 		}
 	}
@@ -133,7 +132,7 @@ func (s *Server) pruneOffers(now time.Time) {
 	for id, o := range s.offers {
 		if now.After(o.expires.Add(pairingWindow)) {
 			delete(s.offers, id)
-			if o.state <= offerPresented {
+			if o.state == offerWaiting {
 				o.end()
 			}
 		}
@@ -165,40 +164,18 @@ func (s *Server) pairingText(o *offer) string {
 // closeOffer ends an offer that has not been answered. A phone waiting on it is told the time is up.
 func (s *Server) closeOffer(o *offer) {
 	s.mu.Lock()
-	if o.state <= offerPresented {
+	if o.state == offerWaiting {
 		o.state = offerExpired
 	}
 	s.mu.Unlock()
 	o.end()
 }
 
-// decideOffer gives the page's answer for a phone that presented the code. fp must be the fingerprint that was
-// shown.
-func (s *Server) decideOffer(o *offer, fp string, accept bool) bool {
-	s.mu.Lock()
-	if o.state != offerPresented || !s.now().Before(o.expires) || subtle.ConstantTimeCompare([]byte(fp), []byte(o.candidate.Fingerprint)) != 1 {
-		s.mu.Unlock()
-		return false
-	}
-	o.state = offerDeciding
-	s.mu.Unlock()
-	s.finishOffer(o, accept)
-	return true
-}
-
-// finishOffer carries out the answer: the phone is enrolled or refused, and every connection waiting on the offer
-// hears it. It does not need the phone to be connected: a phone that lost its connection meanwhile (a phone app
-// in the background loses its network) comes back with the same key and code and is told.
-func (s *Server) finishOffer(o *offer, accept bool) {
+// enrollOffer enrolls the phone that presented the code, and every connection waiting on the offer hears it. It
+// does not need the phone to be connected: a phone that lost its connection meanwhile (a phone app in the
+// background loses its network) comes back with the same key and code and is told.
+func (s *Server) enrollOffer(o *offer) {
 	cand := o.candidate
-	if !accept {
-		s.mu.Lock()
-		o.state = offerDenied
-		s.mu.Unlock()
-		o.end()
-		s.audit.Write(store.Entry{Event: "enroll_refused", Remote: o.from.remote.String(), Via: o.from.via, Note: "refused at the " + o.origin})
-		return
-	}
 	name := o.name
 	if name == "" {
 		name = s.uniqueName(cand.PhoneName)
@@ -213,19 +190,26 @@ func (s *Server) finishOffer(o *offer, accept bool) {
 	}
 	s.mu.Unlock()
 	o.end()
+	where := "on the page"
+	if o.origin == "terminal" {
+		where = "at the terminal"
+	}
 	if err == nil {
-		s.audit.Write(store.Entry{Event: "enroll", Device: dev.Name, Remote: o.from.remote.String(), Via: o.from.via})
+		s.audit.Write(store.Entry{Event: "enroll", Device: dev.Name, Remote: o.from.remote.String(), Via: o.from.via,
+			Note: "fingerprint " + cand.Fingerprint + ", code made " + where})
+	} else {
+		s.audit.Write(store.Entry{Event: "enroll_refused", Remote: o.from.remote.String(), Via: o.from.via, Note: err.Error()})
 	}
 }
 
 // offerOpen reports whether an unknown key may finish the handshake: while a code waits for a phone, and for the
-// phone that presented a code and waits for the answer.
+// phone that presented a code while it is being enrolled.
 func (s *Server) offerOpen(fp string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	for _, o := range s.offers {
-		if now.Before(o.expires) && (o.state == offerWaiting || o.state == offerPresented && o.candidate.Fingerprint == fp) {
+		if now.Before(o.expires) && (o.state == offerWaiting || o.state == offerDeciding && o.candidate.Fingerprint == fp) {
 			return true
 		}
 	}
@@ -233,7 +217,7 @@ func (s *Server) offerOpen(fp string) bool {
 }
 
 // enrolledBy reports whether code is the code of an offer that enrolled fp: a phone that lost its connection
-// while it waited asks again after the answer and is told it is in.
+// before it heard the result asks again and is told it is in.
 func (s *Server) enrolledBy(code []byte, fp string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -246,38 +230,31 @@ func (s *Server) enrolledBy(code []byte, fp string) bool {
 	return hit == 1
 }
 
-// OpenPairing and ClosePairing are the terminal's offer (`browsarr pair`): one at a time.
-func (s *Server) OpenPairing(name string, scope []string) (payload string, presented <-chan candidate, decide chan<- bool, expires time.Time, err error) {
+// OpenPairing and ClosePairing are the terminal's offer (`browsarr pair`): one at a time. The offer's done is
+// closed when it ends: a phone was enrolled, or it was ended.
+func (s *Server) OpenPairing(name string, scope []string) (payload string, o *offer, expires time.Time, err error) {
 	o, text, err := s.openOffer("terminal", name, scope, "")
 	if err != nil {
-		return "", nil, nil, time.Time{}, err
+		return "", nil, time.Time{}, err
 	}
-	// the terminal answers through the channel; the answer is carried out here
-	go func() {
-		select {
-		case accept := <-o.decision:
-			s.mu.Lock()
-			ok := o.state == offerPresented
-			if ok {
-				o.state = offerDeciding
-			}
-			s.mu.Unlock()
-			if ok {
-				s.finishOffer(o, accept)
-			}
-		case <-o.done:
-		}
-	}()
-	return text, o.presented, o.decision, o.expires, nil
+	s.audit.Write(store.Entry{Event: "offer", Note: "a phone may be added for ten minutes (terminal)"})
+	return text, o, o.expires, nil
 }
 
-// ClosePairing ends the terminal's offer, used or not. A phone that waits for the terminal's answer is told no.
+// result is how the offer ended: the enrolled device's name, or "".
+func (s *Server) result(o *offer) (state offerState, device string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return o.state, o.device
+}
+
+// ClosePairing ends the terminal's offer if no phone used it.
 func (s *Server) ClosePairing() {
 	s.mu.Lock()
 	var mine []*offer
 	for _, o := range s.offers {
-		if o.origin == "terminal" && o.state <= offerPresented {
-			o.state = offerDenied
+		if o.origin == "terminal" && o.state == offerWaiting {
+			o.state = offerExpired
 			mine = append(mine, o)
 		}
 	}
@@ -333,7 +310,7 @@ func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp st
 			if subtle.ConstantTimeCompare(req.Code, o.code) == 1 {
 				hit = o
 			}
-		case offerPresented, offerDeciding:
+		case offerDeciding:
 			// the same phone (same key) asking again after it lost its connection
 			if subtle.ConstantTimeCompare(req.Code, o.code)&subtle.ConstantTimeCompare([]byte(fp), []byte(o.candidate.Fingerprint)) == 1 {
 				hit, again = o, true
@@ -347,7 +324,7 @@ func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp st
 			if s.misses >= maxPairingMisses {
 				// someone is guessing: every open offer ends, the owner opens a new one
 				for _, o := range s.offers {
-					if o.state <= offerPresented {
+					if o.state == offerWaiting {
 						o.state = offerExpired
 						ended = append(ended, o)
 					}
@@ -363,45 +340,24 @@ func (s *Server) enroll(ctx context.Context, conn *tls.Conn, raw net.Conn, fp st
 		return
 	}
 	if !again {
-		// the code is spent: whatever the answer, this offer takes no other phone
-		hit.state = offerPresented
+		// the code is spent: this offer takes no other phone
+		hit.state = offerDeciding
 		hit.candidate = candidate{Fingerprint: fp, PhoneName: req.Name}
 		hit.from = from
 	}
 	s.mu.Unlock()
 	if !again {
-		hit.presented <- hit.candidate
+		s.enrollOffer(hit)
 	}
-
-	// The phone may lose its connection (an app in the background loses its network on recent Android). That
-	// ends nothing: the answer is still taken, and the phone asks again with the same key and code.
-	gone := make(chan struct{})
-	go func() {
-		var b [1]byte
-		_, _ = conn.Read(b[:])
-		close(gone)
-	}()
-	_ = raw.SetDeadline(hit.expires.Add(5 * time.Second)) // room to tell the phone the time is up
-	timer := time.NewTimer(time.Until(hit.expires))
-	defer timer.Stop()
+	_ = raw.SetDeadline(time.Now().Add(10 * time.Second))
 	select {
 	case <-hit.done:
-	case <-timer.C:
 	case <-ctx.Done():
-	case <-gone:
 		return
 	}
 	s.mu.Lock()
-	timedOut := hit.state == offerPresented
-	if timedOut {
-		hit.state = offerExpired // nobody answered in time
-	}
 	st := hit.state
 	s.mu.Unlock()
-	if timedOut {
-		hit.end()
-		s.audit.Write(store.Entry{Event: "enroll_refused", Remote: from.remote.String(), Via: from.via, Note: "no answer in time at the " + hit.origin})
-	}
 	switch st {
 	case offerEnrolled:
 		_, _ = conn.Write([]byte{proto.StatusOK})

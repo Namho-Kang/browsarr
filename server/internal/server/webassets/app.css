@@ -86,6 +86,13 @@ button.link { min-height: 36px; border: 0; background: none; color: var(--muted)
 .wide { width: 100%; }
 form .wide { margin-top: 4px; }
 .applink { margin-bottom: 4px; }
+.note p { margin: 0; }
+.note p + p { margin-top: 6px; }
+.strong { font-weight: 700; }
+.steps { margin: 12px 0; padding-left: 22px; }
+.steps li + li { margin-top: 6px; }
+#copy-text { margin-bottom: 8px; }
+#as-text textarea { margin-top: 8px; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
 .two .button, .two button { width: 100%; }
 .note { border-radius: 12px; padding: 12px 14px; margin: 12px 0; background: var(--surface); border: 1px solid var(--line); }

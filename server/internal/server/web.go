@@ -275,6 +275,12 @@ func (w *webState) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.gate(q)
 		return
 	}
+	// Chrome's fallback when no app took "Connect this phone". Chrome opens it as a new navigation, which carries no
+	// SameSite=Strict cookie: the page holds no secret and leads back to the offer by a link of this page.
+	if r.URL.Path == "/noapp" && r.Method != http.MethodPost {
+		w.noApp(q)
+		return
+	}
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(rw, r.Body, maxFormBytes)
 		if !sameOrigin(r, q.from.via != "") {
@@ -705,6 +711,7 @@ type page struct {
 	Offer     *offerRow
 	Phone     *phoneRow
 	WSCheck   bool
+	NoApp     bool
 }
 
 type phoneRow struct {
@@ -945,7 +952,7 @@ func (w *webState) home(q *request, notice string) {
 	now := w.s.now()
 	var open []*offer
 	for _, o := range w.s.offers {
-		if o.origin == "page" && o.state <= offerPresented && now.Before(o.expires) {
+		if o.origin == "page" && o.state == offerWaiting && now.Before(o.expires) {
 			open = append(open, o)
 		}
 	}
@@ -976,8 +983,6 @@ func (w *webState) offerRow(q *request, o *offer, now time.Time) offerRow {
 		if !now.Before(o.expires) {
 			row.State = "expired"
 		}
-	case offerPresented:
-		row.State = "presented"
 	case offerDeciding:
 		row.State = "deciding"
 	case offerEnrolled:
@@ -1016,8 +1021,12 @@ func (w *webState) offerPage(q *request) {
 	w.s.mu.Unlock()
 	if row.State == "waiting" {
 		row.Text = w.s.pairingText(o)
-		// the pairing text is itself a link ("browsarr:..."): on the phone that has the app, it opens the app
-		row.LinkURL = template.URL(row.Text)
+		// "Connect this phone" opens the app with the pairing text; the copy and QR below hold the plain text
+		fallback := ""
+		if origin := w.pageOrigin(q); origin != "" {
+			fallback = origin + "/noapp?id=" + url.QueryEscape(o.id)
+		}
+		row.LinkURL = template.URL(pairingLink(row.Text, q.r.UserAgent(), fallback))
 	}
 	refresh := 0
 	switch row.State {
@@ -1026,7 +1035,58 @@ func (w *webState) offerPage(q *request) {
 	case "deciding":
 		refresh = 1
 	}
-	w.render(q, http.StatusOK, page{View: "offer", Offer: &row, Refresh: refresh})
+	// noapp=1: the browser came back because no app took the link (Chrome's fallback, or the page's own script)
+	noApp := row.State == "waiting" && q.r.URL.Query().Get("noapp") == "1"
+	w.render(q, http.StatusOK, page{View: "offer", Offer: &row, Refresh: refresh, NoApp: noApp})
+}
+
+// noApp says that the app did not open and leads back to the offer with the text to copy open. The id is only
+// put into the link back (16 hex digits or nothing); the offer itself needs the login.
+func (w *webState) noApp(q *request) {
+	id := q.r.URL.Query().Get("id")
+	next := "/"
+	if len(id) == 16 && strings.Trim(id, "0123456789abcdef") == "" {
+		next = "/offer?id=" + id + "&noapp=1"
+	}
+	w.render(q, http.StatusOK, page{View: "noapp", Next: next})
+}
+
+// pairingLink is where "Connect this phone" points. The app takes every form (and the plain pairing text):
+//   - Android browsers: an intent URL for the app's package (app.browsarr), so that no other app that claims the
+//     browsarr scheme gets the code. Chrome, Samsung Internet and Firefox hand it to the app; when the app is not
+//     there (or too old to have the scheme) Chrome opens fallback (this page, saying so) instead of doing nothing.
+//   - everything else (Safari, Chrome and others on iPhone, desktop browsers): browsarr://pair/<payload>. The
+//     payload is in the path, not the host: some browsers change a host to lower case.
+const androidPackage = "app.browsarr"
+
+func pairingLink(text, userAgent, fallback string) string {
+	payload := strings.TrimPrefix(text, "browsarr:")
+	if !strings.Contains(userAgent, "Android") {
+		return "browsarr://pair/" + payload
+	}
+	link := "intent://pair/" + payload + "#Intent;scheme=browsarr;package=" + androidPackage + ";action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;"
+	if fallback != "" {
+		link += "S.browser_fallback_url=" + url.QueryEscape(fallback) + ";"
+	}
+	return link + "end"
+}
+
+// pageOrigin is the page's own address as the browser sees it ("https://host:port"), or "" when it cannot be known:
+// through a reverse proxy the Host has lost the port, so there it is the configured proxy address of that name.
+func (w *webState) pageOrigin(q *request) string {
+	if q.from.via == "" {
+		return "https://" + q.r.Host
+	}
+	host := q.r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	for _, e := range w.s.cfg.WSEndpoints {
+		if strings.EqualFold(e.Host, host) && e.Path == "/" {
+			return "https" + strings.TrimPrefix(e.String(), "wss")
+		}
+	}
+	return ""
 }
 
 func (w *webState) offerQR(q *request) {
@@ -1059,21 +1119,15 @@ func (w *webState) offerAnswer(q *request) {
 		return
 	}
 	switch q.r.PostFormValue("answer") {
-	case "allow", "deny":
-		accept := q.r.PostFormValue("answer") == "allow"
-		if !w.s.decideOffer(o, q.r.PostFormValue("fp"), accept) {
-			w.message(q, http.StatusConflict, q.t["err_offer_changed"], "/offer?id="+o.id)
-			return
-		}
 	case "cancel":
 		w.s.closeOffer(o)
 		w.redirect(q, "/")
 		return
 	default:
+		// "allow" and "deny" were answers before 0.1.5: a phone with the code is now added at once
 		w.message(q, http.StatusBadRequest, q.t["err_form"], "/")
 		return
 	}
-	w.redirect(q, "/offer?id="+o.id)
 }
 
 func (w *webState) findPhone(fp string) *store.Device {

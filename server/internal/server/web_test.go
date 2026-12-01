@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -573,7 +574,7 @@ func (h *harness) phoneWaits(text string, id tls.Certificate) <-chan int {
 	return result
 }
 
-var pairingField = regexp.MustCompile(`href="(browsarr:[A-Za-z0-9_-]+)"`)
+var pairingField = regexp.MustCompile(`<textarea class="mono" id="pairing-text" readonly rows="5" aria-label="[^"]*">(browsarr:[A-Za-z0-9_-]+)</textarea>`)
 
 func (b *browser) addPhone() (id, text string) {
 	b.t.Helper()
@@ -585,7 +586,7 @@ func (b *browser) addPhone() (id, text string) {
 	_, page, _ := b.do("GET", loc, nil)
 	m := pairingField.FindStringSubmatch(page)
 	if m == nil {
-		b.t.Fatalf("no link on the offer page: %.500s", page)
+		b.t.Fatalf("no pairing text on the offer page: %.500s", page)
 	}
 	return strings.TrimPrefix(loc, "/offer?id="), m[1]
 }
@@ -609,7 +610,7 @@ func (h *harness) waitState(id string, want offerState) {
 	h.t.Fatalf("offer %s never reached state %d", id, want)
 }
 
-func TestAPhoneIsAddedOnThePageAfterTheOwnerComparesItsFingerprint(t *testing.T) {
+func TestAPhoneWithThePagesCodeIsAddedAtOnce(t *testing.T) {
 	h, _, b := loggedIn(t)
 	id, text := b.addPhone()
 	// the pairing text carries the address the page was opened at, for use at home
@@ -620,24 +621,20 @@ func TestAPhoneIsAddedOnThePageAfterTheOwnerComparesItsFingerprint(t *testing.T)
 		t.Fatalf("QR: %d %s", status, hdr.Get("Content-Type"))
 	}
 	phone := newIdentity(t)
-	result := h.phoneWaits(text, phone)
-	h.waitState(id, offerPresented)
-	_, page, _ := b.do("GET", "/offer?id="+id, nil)
 	fp := store.Fingerprint(phone.Leaf)
-	if !strings.Contains(page, short(fp)) || !strings.Contains(page, "Pixel 9") || !strings.Contains(page, `value="allow"`) {
-		t.Fatalf("the page does not show the phone: %.600s", page)
-	}
-	// the answer names the fingerprint it was given for: another one is refused
-	if status, _, _ := b.post("/offer/answer", url.Values{"id": {id}, "fp": {strings.Repeat("0", 64)}, "answer": {"allow"}}); status != http.StatusConflict {
-		t.Fatalf("an answer for another fingerprint: %d", status)
-	}
-	if status, _, _ := b.post("/offer/answer", url.Values{"id": {id}, "fp": {fp}, "answer": {"allow"}}); status != http.StatusSeeOther {
-		t.Fatalf("allow: %d", status)
-	}
-	if got := <-result; got != proto.StatusOK {
+	// nothing to press on the page: the phone that has the code is in
+	if got := <-h.phoneWaits(text, phone); got != proto.StatusOK {
 		t.Fatalf("the phone got %d", got)
 	}
 	h.waitState(id, offerEnrolled)
+	_, page, _ := b.do("GET", "/offer?id="+id, nil)
+	if !strings.Contains(page, "Connected: Pixel 9") || !strings.Contains(page, short(fp)) || strings.Contains(page, `value="allow"`) {
+		t.Fatalf("the page does not say the phone is connected: %.600s", page)
+	}
+	// the answers of 0.1.4 are gone
+	if status, _, _ := b.post("/offer/answer", url.Values{"id": {id}, "fp": {fp}, "answer": {"allow"}}); status != http.StatusBadRequest {
+		t.Fatalf("allow: %d", status)
+	}
 	devs := h.srv.Devices()
 	if len(devs) != 1 || devs[0].Name != "Pixel 9" || devs[0].Via != "page" {
 		t.Fatalf("devices: %+v", devs)
@@ -671,7 +668,7 @@ func TestAPhoneIsAddedOnThePageAfterTheOwnerComparesItsFingerprint(t *testing.T)
 		t.Fatal("the removed phone still gets in")
 	}
 	log := h.audit()
-	for _, want := range []string{`"event":"offer"`, `"event":"enroll","device":"Pixel 9"`, `"event":"rename","device":"내 폰"`, `"event":"revoke","device":"내 폰"`} {
+	for _, want := range []string{`"event":"offer"`, `"event":"enroll","device":"Pixel 9"`, "fingerprint " + fp + ", code made on the page", `"event":"rename","device":"내 폰"`, `"event":"revoke","device":"내 폰"`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("audit lacks %s", want)
 		}
@@ -686,29 +683,26 @@ func mustOffer(t *testing.T, text string) []byte {
 	return raw
 }
 
-func TestARefusedExpiredCancelledOrAbandonedRequestEnrolsNothing(t *testing.T) {
+func TestACancelledExpiredOrAlreadyKnownRequestEnrolsNothing(t *testing.T) {
 	h, _, b := loggedIn(t)
-	// refused
+	// cancelled on the page before a phone used it
 	id, text := b.addPhone()
-	phone := newIdentity(t)
-	result := h.phoneWaits(text, phone)
-	h.waitState(id, offerPresented)
-	b.post("/offer/answer", url.Values{"id": {id}, "fp": {store.Fingerprint(phone.Leaf)}, "answer": {"deny"}})
-	if got := <-result; got != proto.StatusDenied {
-		t.Fatalf("refused: the phone got %d", got)
-	}
-	h.waitState(id, offerDenied)
-	// cancelled on the page while the phone waits
-	id, text = b.addPhone()
-	result = h.phoneWaits(text, newIdentity(t))
-	h.waitState(id, offerPresented)
 	b.post("/offer/answer", url.Values{"id": {id}, "answer": {"cancel"}})
-	if got := <-result; got != proto.StatusExpired {
+	h.waitState(id, offerExpired)
+	if got := <-h.phoneWaits(text, newIdentity(t)); got != -1 {
 		t.Fatalf("cancelled: the phone got %d", got)
 	}
-	// The phone loses its connection while it waits (an app in the background loses its network on recent
-	// Android). The request stays; another key cannot take it over; the same phone asks again and is answered,
-	// even when the answer was given while it was away.
+	// a key that is connected already cannot be added a second time with a new code
+	known := h.enroll("known")
+	id, text = b.addPhone()
+	if c, status := h.talk(clientConfig(&known), proto.EncodeEnroll(codeOf(t, text), "again")); status != proto.StatusBadRequest {
+		t.Fatalf("a known key with a new code: %d", status)
+	} else if c != nil {
+		c.Close()
+	}
+	h.srv.Revoke(store.Fingerprint(known.Leaf))
+	// a phone that lost its connection right after it sent the code asks again with the same key and code and
+	// hears it is in; another key with the spent code gets nothing
 	id, text = b.addPhone()
 	away := newIdentity(t)
 	conn, err := tls.Dial("tcp", h.addr, clientConfig(&away))
@@ -716,55 +710,15 @@ func TestARefusedExpiredCancelledOrAbandonedRequestEnrolsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = conn.Write(proto.EncodeEnroll(codeOf(t, text), "leaver"))
-	h.waitState(id, offerPresented)
+	h.waitState(id, offerEnrolled)
 	conn.Close()
-	time.Sleep(200 * time.Millisecond)
-	h.waitState(id, offerPresented)
-	if got := <-h.phoneWaits(text, newIdentity(t)); got != -1 {
-		t.Fatalf("another key with the same code: %d", got)
-	}
-	back := h.phoneWaits(text, away)
-	time.Sleep(300 * time.Millisecond)
-	if status, _, _ := b.post("/offer/answer", url.Values{"id": {id}, "fp": {store.Fingerprint(away.Leaf)}, "answer": {"deny"}}); status != http.StatusSeeOther {
-		t.Fatalf("refusing a phone that came back: %d", status)
-	}
-	if got := <-back; got != proto.StatusDenied {
-		t.Fatalf("the phone that came back: %d", got)
-	}
-	// allowed while the phone is away: it asks again with the same key and code and hears it is in
-	id, text = b.addPhone()
-	conn, err = tls.Dial("tcp", h.addr, clientConfig(&away))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = conn.Write(proto.EncodeEnroll(codeOf(t, text), "leaver"))
-	h.waitState(id, offerPresented)
-	conn.Close()
-	if status, _, _ := b.post("/offer/answer", url.Values{"id": {id}, "fp": {store.Fingerprint(away.Leaf)}, "answer": {"allow"}}); status != http.StatusSeeOther {
-		t.Fatalf("allowing a phone that is away: %d", status)
-	}
 	if got := <-h.phoneWaits(text, away); got != proto.StatusOK {
-		t.Fatalf("the phone back after it was allowed: %d", got)
+		t.Fatalf("the phone back after it was added: %d", got)
 	}
 	if got := <-h.phoneWaits(text, newIdentity(t)); got != -1 {
 		t.Fatalf("another key with the spent code: %d", got)
 	}
 	h.srv.Revoke(store.Fingerprint(away.Leaf))
-	// nobody answers in ten minutes (here: the offer is made to end a second from now)
-	id, text = b.addPhone()
-	h.srv.mu.Lock()
-	h.srv.offers[id].expires = time.Now().Add(time.Second)
-	h.srv.mu.Unlock()
-	result = h.phoneWaits(text, newIdentity(t))
-	h.waitState(id, offerPresented)
-	select {
-	case got := <-result:
-		if got != proto.StatusExpired {
-			t.Fatalf("expired: the phone got %d", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the phone was kept waiting past the window")
-	}
 	// a code nobody used, after its ten minutes
 	_, text = b.addPhone()
 	h.shift(pairingWindow + time.Second)
@@ -842,21 +796,6 @@ func TestThePageAndThePhonesShareTheProxyHost(t *testing.T) {
 		}
 		done <- status
 	}()
-	var id string
-	deadline := time.Now().Add(5 * time.Second)
-	for id == "" && time.Now().Before(deadline) {
-		h.srv.mu.Lock()
-		for k, o := range h.srv.offers {
-			if o.state == offerPresented {
-				id = k
-			}
-		}
-		h.srv.mu.Unlock()
-		time.Sleep(20 * time.Millisecond)
-	}
-	if status, _, _ := p.post("/offer/answer", url.Values{"id": {id}, "fp": {store.Fingerprint(phone.Leaf)}, "answer": {"allow"}}); status != http.StatusSeeOther {
-		t.Fatalf("allow through the proxy: %d", status)
-	}
 	if got := <-done; got != proto.StatusOK {
 		t.Fatalf("the phone through the proxy: %d", got)
 	}
@@ -961,21 +900,7 @@ func TestNothingSecretReachesTheAuditLog(t *testing.T) {
 	b.login("owner", "a wrong guess 12345")
 	_, text := b.addPhone()
 	id := newIdentity(t)
-	result := h.phoneWaits(text, id)
-	var offerID string
-	deadline := time.Now().Add(5 * time.Second)
-	for offerID == "" && time.Now().Before(deadline) {
-		h.srv.mu.Lock()
-		for k, o := range h.srv.offers {
-			if o.state == offerPresented {
-				offerID = k
-			}
-		}
-		h.srv.mu.Unlock()
-		time.Sleep(20 * time.Millisecond)
-	}
-	b.post("/offer/answer", url.Values{"id": {offerID}, "fp": {store.Fingerprint(id.Leaf)}, "answer": {"allow"}})
-	<-result
+	<-h.phoneWaits(text, id)
 	log := h.audit()
 	code := strings.TrimPrefix(text, "browsarr:")
 	off := string(mustOffer(t, text))
@@ -1198,5 +1123,93 @@ func TestThroughAProxyThePageWantsAWebSocketFirst(t *testing.T) {
 	// the https port has no such gate
 	if _, page, _ := h.browser().do("GET", "/", nil); !strings.Contains(page, `action="/login"`) {
 		t.Fatal("the https port asks for the check")
+	}
+}
+
+// "Connect this phone" (0.1.5): an intent URL for the app's package on Android, with this page as the fallback
+// when no app takes it; browsarr://pair/<payload> elsewhere. The forms are the ones in the shared vectors, which
+// the apps read. The page never leaves the phone without a way on: the explanation is there with noapp=1 (and
+// under the button for browsers without a script), with the text to copy.
+func TestTheConnectLinkHasAFormForEachBrowserAndAWayOnWhenNoAppTakesIt(t *testing.T) {
+	raw, err := os.ReadFile("testdata/pairing-vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Emit map[string]string `json:"emit"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	h, _, b := loggedIn(t)
+	id, text := b.addPhone()
+	payload := strings.TrimPrefix(text, "browsarr:")
+	fallback := url.QueryEscape("https://" + h.addr + "/noapp?id=" + id)
+	fill := func(form string) string {
+		return strings.NewReplacer("{payload}", payload, "{fallback}", fallback).Replace(form)
+	}
+	href := regexp.MustCompile(`id="applink" href="([^"]+)"`)
+	for _, c := range []struct{ ua, want string }{
+		{"Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36", fill(v.Emit["android"])},
+		{"Mozilla/5.0 (Linux; Android 14; SAMSUNG SM-S921N) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0 Mobile Safari/537.36", fill(v.Emit["android"])},
+		{"Mozilla/5.0 (Android 15; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0", fill(v.Emit["android"])},
+		{"Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", fill(v.Emit["other"])},
+		{"Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0 Mobile/15E148 Safari/604.1", fill(v.Emit["other"])},
+		{"", fill(v.Emit["other"])},
+	} {
+		_, page, _ := b.do("GET", "/offer?id="+id, nil, "User-Agent", c.ua)
+		m := href.FindStringSubmatch(page)
+		if m == nil {
+			t.Fatalf("%s: no link: %.400s", c.ua, page)
+		}
+		if got := html.UnescapeString(m[1]); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.ua, got, c.want)
+		}
+		// the explanation and the copy button: hidden until no app took the link; the hint under the button always
+		if !strings.Contains(page, `id="applink-failed" role="alert" hidden`) || strings.Contains(page, `id="as-text" open`) ||
+			!strings.Contains(page, "If it does not, use \"Enter as text\" below.") && !strings.Contains(page, "If it does not, use &#34;Enter as text&#34; below.") ||
+			!strings.Contains(page, `id="copy-text" hidden`) || !strings.Contains(page, `<noscript><meta http-equiv="refresh" content="4"></noscript>`) {
+			t.Fatalf("%s: the page lacks its way on: %.2000s", c.ua, page)
+		}
+	}
+	// Chrome's fallback (or the page's script) says no app took the link: the page says so, and keeps the text open
+	for lang, want := range map[string]string{"en-US,en;q=0.9": "The Browsarr app did not open.", "ko-KR,ko;q=0.9,en;q=0.8": "Browsarr 앱이 열리지 않았습니다."} {
+		_, page, _ := b.do("GET", "/offer?id="+id+"&noapp=1", nil, "Accept-Language", lang)
+		if strings.Contains(page, `id="applink-failed" role="alert" hidden`) || !strings.Contains(page, `id="as-text" open`) ||
+			!strings.Contains(page, want) || !strings.Contains(page, ">"+text+"</textarea>") || !strings.Contains(page, "0.1.20") {
+			t.Fatalf("%s: noapp=1 does not explain: %.2000s", lang, page)
+		}
+	}
+	// Chrome's fallback page: no login needed (Chrome's own navigation carries no SameSite=Strict cookie), no secret
+	// on it, a link back to the offer with the text open; an id that is not one is not put into the link
+	for _, c := range []struct{ id, next string }{{id, "/offer?id=" + id + "&amp;noapp=1"}, {"x\"><script>", "/"}, {"", "/"}} {
+		anon := h.browser()
+		status, page, _ := anon.do("GET", "/noapp?id="+url.QueryEscape(c.id), nil, "Accept-Language", "ko")
+		if status != 200 || !strings.Contains(page, "Browsarr 앱이 열리지 않았습니다.") || !strings.Contains(page, `href="`+c.next+`"`) ||
+			strings.Contains(page, payload[:20]) || strings.Contains(page, "<script>") {
+			t.Fatalf("/noapp?id=%q: %d %.1500s", c.id, status, page)
+		}
+	}
+	// through the reverse proxy the fallback is the proxy's address; the link still names the app's package
+	if got := pairingLink(text, "Android", ""); got != fill(v.Emit["androidNoFallback"]) {
+		t.Errorf("without a fallback: %s", got)
+	}
+	// the script the page loads is the page's own file (CSP script-src 'self'), and it handles the link and the copy
+	if status, js, _ := b.do("GET", "/app.js", nil); status != 200 || !strings.Contains(js, `getElementById("applink")`) || !strings.Contains(js, "clipboard") {
+		t.Fatalf("app.js: %d", status)
+	}
+}
+
+func TestThePageOriginThroughTheProxyIsTheConfiguredAddress(t *testing.T) {
+	w := &webState{s: &Server{cfg: Config{WSEndpoints: []WSEndpoint{{Host: "browsarr.example.org", Port: 18444, Path: "/"}, {Host: "other.example.org", Port: 443, Path: "/x"}}}}}
+	for host, want := range map[string]string{"browsarr.example.org": "https://browsarr.example.org:18444", "Browsarr.Example.org:443": "https://browsarr.example.org:18444", "other.example.org": "", "x.example.org": ""} {
+		q := &request{r: &http.Request{Host: host}, from: session{via: "proxy"}}
+		if got := w.pageOrigin(q); got != want {
+			t.Errorf("%s: %q, want %q", host, got, want)
+		}
+	}
+	q := &request{r: &http.Request{Host: "192.168.0.5:8443"}}
+	if got := w.pageOrigin(q); got != "https://192.168.0.5:8443" {
+		t.Errorf("on the https port: %q", got)
 	}
 }

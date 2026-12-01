@@ -2,7 +2,7 @@
 // it, over the plain port or through a reverse proxy. It exists to test the container and to be read next to
 // the client specification; it is not part of the image.
 //
-//	refclient -dir ./phone pair -name "test phone" < pairing-text     (then answer y on the container's terminal)
+//	refclient -dir ./phone pair -name "test phone" < pairing-text     (the container adds it at once)
 //	refclient -dir ./phone status
 //	refclient -dir ./phone get http://192.168.0.10:8989/
 //	refclient -dir ./phone -via plain get http://192.168.0.10:8989/

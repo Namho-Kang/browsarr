@@ -50,7 +50,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `Browsarr
 
   browsarr serve                              run Browsarr (the container's command)
-  browsarr pair --name <name> [--scope a,b]   show a pairing code for one new phone, then ask to confirm it
+  browsarr pair --name <name> [--scope a,b]   show a pairing code; the first phone that uses it is added
   browsarr devices                            list enrolled phones
   browsarr revoke <name|fingerprint>          end a phone's access at once
   browsarr scope <name> --set <a,b>           change what a phone may reach (192.168.0.0/24 or 192.168.0.10:8989)
@@ -222,14 +222,10 @@ func pair(args []string) {
 	printQR(offer.Pairing)
 	fmt.Printf("\nScan this in the Browsarr app (Settings > Browsarr), or paste this text there:\n\n%s\n\n", offer.Pairing)
 	fmt.Printf("This Browsarr container's key fingerprint: %s\nThe code works once and only until %s.\nWaiting for the phone...\n", short(offer.Pin), offer.Expires)
-	cand := read(in)
-	fmt.Printf("\nA phone presented the code. It calls itself %q (any phone can claim any name: go by the fingerprint).\nIts key fingerprint is:  %s\n", cand.Phone, short(cand.Candidate))
-	fmt.Printf("Check that the phone shows the same fingerprint. Enrol it as %q? [y/N] ", *name)
-	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	accept := strings.EqualFold(strings.TrimSpace(answer), "y") || strings.EqualFold(strings.TrimSpace(answer), "yes")
-	_ = out.Encode(server.ControlConfirm{Accept: accept})
 	done := read(in)
-	fmt.Printf("Enrolled %q. It may reach: %s\n", done.Device.Name, strings.Join(orDefault(done.Device.Scope, "the container's scope"), ", "))
+	fmt.Printf("\nConnected: %q, key fingerprint %s. It may reach: %s\n", done.Device.Name, short(done.Device.Fingerprint),
+		strings.Join(orDefault(done.Device.Scope, "the container's scope"), ", "))
+	fmt.Println("Remove it at any time: browsarr revoke <name>, or on the web page.")
 }
 
 func orDefault(list []string, fallback string) []string {

@@ -28,18 +28,12 @@ type ControlReply struct {
 	Error     string         `json:"error,omitempty"`
 	Pairing   string         `json:"pairing,omitempty"` // text behind the QR code
 	Expires   string         `json:"expires,omitempty"`
-	Candidate string         `json:"candidate,omitempty"` // fingerprint of the phone that presented the code
-	Phone     string         `json:"phone,omitempty"`     // the name that phone gave itself
 	Devices   []store.Device `json:"devices,omitempty"`
 	Device    *store.Device  `json:"device,omitempty"`
 	Log       []string       `json:"log,omitempty"`
 	Pin       string         `json:"pin,omitempty"`
 	Version   string         `json:"version,omitempty"`
 	Scope     []string       `json:"scope,omitempty"`
-}
-
-type ControlConfirm struct {
-	Accept bool `json:"accept"`
 }
 
 // ListenControl creates the control socket.
@@ -140,7 +134,7 @@ func (s *Server) controlPair(ctx context.Context, conn net.Conn, in *bufio.Reade
 			return
 		}
 	}
-	payload, offer, decide, expires, err := s.OpenPairing(req.Name, req.Scope)
+	payload, o, expires, err := s.OpenPairing(req.Name, req.Scope)
 	if err != nil {
 		_ = out.Encode(ControlReply{Error: err.Error()})
 		return
@@ -148,58 +142,37 @@ func (s *Server) controlPair(ctx context.Context, conn net.Conn, in *bufio.Reade
 	defer s.ClosePairing()
 	_ = out.Encode(ControlReply{OK: true, Pairing: payload, Expires: expires.Format(time.RFC3339), Pin: s.pin})
 
-	// if the terminal goes away the window closes with it
+	// if the terminal goes away the offer ends with it
 	gone := make(chan struct{})
-	answers := make(chan bool, 1)
 	go func() {
 		defer close(gone)
 		_ = conn.SetReadDeadline(expires.Add(time.Minute))
-		line, err := in.ReadBytes('\n')
-		if err != nil {
-			return
-		}
-		var c ControlConfirm
-		if json.Unmarshal(line, &c) == nil {
-			answers <- c.Accept
-		}
+		_, _ = in.ReadBytes('\n')
 	}()
-
-	var cand candidate
+	timer := time.NewTimer(time.Until(expires))
+	defer timer.Stop()
 	select {
-	case cand = <-offer:
+	case <-o.done:
 	case <-gone:
 		return
-	case <-time.After(time.Until(expires)):
-		_ = out.Encode(ControlReply{Error: "nobody scanned the code in time"})
+	case <-timer.C:
+		_ = out.Encode(ControlReply{Error: "nobody used the code in time"})
 		return
 	case <-ctx.Done():
 		return
 	}
-	_ = out.Encode(ControlReply{OK: true, Candidate: cand.Fingerprint, Phone: cand.PhoneName})
-	select {
-	case accept := <-answers:
-		decide <- accept
-		if !accept {
-			_ = out.Encode(ControlReply{Error: "not enrolled"})
+	// the first phone that presented the code was enrolled at once: no question at the terminal (0.1.5)
+	state, name := s.result(o)
+	if state != offerEnrolled {
+		_ = out.Encode(ControlReply{Error: "the phone could not be added: its key is known already"})
+		return
+	}
+	for _, d := range s.Devices() {
+		if d.Name == name && !d.Revoked {
+			dev := d
+			_ = out.Encode(ControlReply{OK: true, Device: &dev})
 			return
 		}
-		// the device list is written by the connection that holds the phone; wait for it to appear
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			for _, d := range s.Devices() {
-				if d.Fingerprint == cand.Fingerprint && !d.Revoked {
-					dev := d
-					_ = out.Encode(ControlReply{OK: true, Device: &dev})
-					return
-				}
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		_ = out.Encode(ControlReply{Error: "the phone went away before it was enrolled"})
-	case <-gone:
-		decide <- false
-	case <-time.After(time.Until(expires)):
-		decide <- false
-		_ = out.Encode(ControlReply{Error: "no answer in time"})
 	}
+	_ = out.Encode(ControlReply{Error: "the phone was added but is not in the list any more"})
 }
