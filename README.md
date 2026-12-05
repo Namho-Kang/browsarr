@@ -2,6 +2,8 @@
 
 Browsarr is a phone browser for the web apps you host yourself: Sonarr, Portainer, Jellyfin, Home Assistant and the rest. Each app is a tile. You tap it and the app opens, already signed in.
 
+![Browsarr on an Android phone: the home screen, an app opened, a desktop table shown as cards, and the add screen](docs/img/android.png)
+
 This repository holds the Browsarr container (the part you run at home), its documentation and the privacy policy. The phone app's source is not published here.
 
 ## Status
