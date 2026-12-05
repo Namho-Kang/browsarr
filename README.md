@@ -4,6 +4,8 @@ Browsarr is a phone browser for the web apps you host yourself: Sonarr, Portaine
 
 ![Browsarr on an Android phone: the home screen, an app opened, a desktop table shown as cards, and the add screen](docs/img/android.png)
 
+![Browsarr on an iPhone: the same four screens](docs/img/iphone.png)
+
 This repository holds the Browsarr container (the part you run at home), its documentation and the privacy policy. The phone app's source is not published here.
 
 ## Status
